@@ -137,6 +137,7 @@ daemon 将任务分发给 `cli/main.py` 子进程执行，通过 SSE 流式推�
   "streaming": null,
   "apply_ai_fixes": true,
   "bypass_repair_gate": true,
+  "bypass_code_location_gate": false,
   "backup_original_sources": true,
   "force_disassembly": false,
   "force_anr_analysis": false,
@@ -173,6 +174,7 @@ daemon 将任务分发给 `cli/main.py` 子进程执行，通过 SSE 流式推�
 - `agent_loop`：`null`（省略或传 `null` 时随 `prompt_mode`：`analysis`→`context_loop`，其它→`single`）/ `single` / `context_loop`，控制是否允许模型请求补充函数源码后继续多轮分析；独立于 `engine`（详见 [CLI 参考](./CLI_COMMANDS_REFERENCE.md#--agent-loop-取值)）
 - `apply_ai_fixes` / `backup_original_sources`：默认 `true`；为 `false` 时分别传 `--no-apply-ai-fixes` / `--no-backup-original-sources`
 - `bypass_repair_gate`：默认 `true`（跳过 04 诊断 repair_gate，probable/低置信度也可改码）；为 `false` 时传 `--no-bypass-repair-gate`，恢复 confirmed+高置信度门控
+- `bypass_code_location_gate`：默认 `false`（启用 Gate C：04b 没有可替换崩溃函数时在调用大模型前停止）；为 `true` 时传 `--bypass-code-location-gate`，强制进入分析/上下文循环
 - `enable_runtime_verification`：默认 `false`。只有为 `true` 时才加载并执行 `verification.effectiveness` 中本地已配置的 Crash 复现和回归脚本；`skip_runtime_verification=true` 可显式跳过两类运行时脚本，两者不能同时为 `true`；`run_issue_verification` / `run_regression_verification` 可进一步关闭其中一类。无论是否开启，改码任务都会执行不可关闭的确定性工作区和修改清单检查；不再自动执行启发式源码审查或旧日志复诊。
 - HTTP 请求不得在 `verification.effectiveness.issue.class` 或 `regression.class` 中提交 Python 类路径；脚本类必须由 daemon 本机系统配置提供，请求只负责通过上述布尔字段选择是否执行。
 - `external_agent_evaluation`：默认 `false`；仅传 `true` 时生成 `external_agent_evaluation/` 对比任务文件，不会调用外部 Agent。该字段必须是 JSON boolean，字符串 `"true"` 会返回 400。

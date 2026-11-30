@@ -95,6 +95,8 @@ class RunRequest:
     apply_ai_fixes: bool = True
     # 默认跳过 04 诊断 repair_gate；传 false / --no-bypass-repair-gate 恢复严格门控
     bypass_repair_gate: bool = True
+    # 默认启用 Gate C（无可替换函数时在大模型前停止）；传 true 跳过
+    bypass_code_location_gate: bool = False
     # 默认复用相同崩溃的分析缓冲；传 false / --no-reuse-crash-cache 关闭
     reuse_crash_cache: bool = True
     # 默认复用同一仓库、分支、提交的源码检出；传 false / --no-reuse-source-cache 关闭

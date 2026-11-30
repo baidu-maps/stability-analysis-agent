@@ -3489,6 +3489,17 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--bypass-code-location-gate",
+        dest="bypass_code_location_gate",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help=(
+            "是否跳过 Gate C 代码定位门控（默认不跳过："
+            "04b 没有可替换崩溃函数时在调用大模型前停止；"
+            "使用 --bypass-code-location-gate 允许继续进入分析/上下文循环）"
+        ),
+    )
+    p.add_argument(
         "--reuse-crash-cache",
         dest="reuse_crash_cache",
         action=argparse.BooleanOptionalAction,
@@ -5011,6 +5022,7 @@ def _build_run_request_record(
         "max_context_requests_per_round": max_context_requests,
         "apply_ai_fixes": bool(getattr(args, "apply_ai_fixes", True)),
         "bypass_repair_gate": bool(getattr(args, "bypass_repair_gate", True)),
+        "bypass_code_location_gate": bool(getattr(args, "bypass_code_location_gate", False)),
         "reuse_crash_cache": bool(getattr(args, "reuse_crash_cache", True)),
         "reuse_source_cache": bool(getattr(args, "reuse_source_cache", True)),
         "backup_original_sources": bool(getattr(args, "backup_original_sources", True)),
@@ -5262,6 +5274,8 @@ def _build_replay_argv_from_record(record: Dict[str, Any]) -> Tuple[List[str], L
         argv += ["--no-apply-ai-fixes"]
     if not bool(record.get("bypass_repair_gate", True)):
         argv += ["--no-bypass-repair-gate"]
+    if bool(record.get("bypass_code_location_gate", False)):
+        argv += ["--bypass-code-location-gate"]
     if not bool(record.get("reuse_crash_cache", True)):
         argv += ["--no-reuse-crash-cache"]
     if not bool(record.get("reuse_source_cache", True)):
@@ -6078,7 +6092,11 @@ def collect_interactive_run_state() -> Optional[Dict[str, Any]]:
             "2) --bypass-repair-gate / --no-bypass-repair-gate："
             "是否跳过 04 诊断门控（默认跳过；--no-bypass-repair-gate 要求 confirmed+高置信度）"
         )
-        print("3) --backup-original-sources / --no-backup-original-sources：改码前是否备份源码")
+        print(
+            "3) --bypass-code-location-gate / --no-bypass-code-location-gate："
+            "是否跳过 Gate C 代码定位门控（默认不跳过；无可替换函数时直接停止）"
+        )
+        print("4) --backup-original-sources / --no-backup-original-sources：改码前是否备份源码")
         print("")
         print("[向量数据库运维]")
         print("1) --init-vector-db：初始化向量库（清空后写入种子）")
@@ -6670,6 +6688,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         "scope": scope,
         "apply_ai_fixes": bool(args.apply_ai_fixes),
         "bypass_repair_gate": bool(getattr(args, "bypass_repair_gate", True)),
+        "bypass_code_location_gate": bool(getattr(args, "bypass_code_location_gate", False)),
         "reuse_crash_cache": bool(getattr(args, "reuse_crash_cache", True)),
         "reuse_source_cache": bool(getattr(args, "reuse_source_cache", True)),
         "source_identity": dict(request_record.get("source_identity") or {}),

@@ -4,13 +4,13 @@
 
 Gate A（材料/解析/符号化/源码可用）只决定能否进入分析流水线；
 Gate B 决定证据是否足以主张主根因或自动改码。不满足时提前终止 LLM，
-并给出需补充的材料清单，避免在缺口上编造完整故事（如缺系统版本却断言 iOS 15 API）。
+并给出需补充的材料清单，避免在缺口上编造完整故事（如缺系统版本却断言 iOS 15 API，
+或 PC=0x1 且寄存器/模块映射无法解析却按栈名误配源码）。
 """
 
 from __future__ import annotations
 
-import re
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 # 崩溃相关源码里出现这些标记时，缺少 os_version 不得下「版本相关 API」结论。
 _VERSION_GATED_MARKERS = (
@@ -27,6 +27,8 @@ _VERSION_GATED_MARKERS = (
 
 _OS_FIELD = "系统版本（OS Version）"
 _LOG_FIELD = "崩溃日志"
+_REG_MAP_FIELD = "完整崩溃日志（含模块加载列表）"
+_CODE_REGION_KINDS = {"code", "text", "executable", "rx", "r-x"}
 
 
 def _meta(parse_result: Any) -> Dict[str, Any]:
@@ -147,10 +149,74 @@ def _pc_null_like(parse_result: Any) -> bool:
     return False
 
 
+def _diagnosis_has_resolved_registers(crash_diagnosis: Any) -> Optional[bool]:
+    """从 04a 诊断读取寄存器是否已落到模块/代码；未知返回 None。"""
+    if not isinstance(crash_diagnosis, dict):
+        return None
+    data_availability = crash_diagnosis.get("data_availability")
+    if isinstance(data_availability, dict) and "has_resolved_registers" in data_availability:
+        return bool(data_availability.get("has_resolved_registers"))
+    compass = crash_diagnosis.get("evidence_compass")
+    if isinstance(compass, dict):
+        layers = compass.get("layers") if isinstance(compass.get("layers"), dict) else {}
+        registers = layers.get("registers") if isinstance(layers, dict) else None
+        if isinstance(registers, dict) and "has_resolved_registers" in registers:
+            return bool(registers.get("has_resolved_registers"))
+    register_diagnosis = crash_diagnosis.get("register_diagnosis")
+    if isinstance(register_diagnosis, dict):
+        pc_lr = register_diagnosis.get("pc_lr_analysis")
+        if isinstance(pc_lr, dict) and "lr_in_code_region" in pc_lr:
+            return bool(pc_lr.get("lr_in_code_region"))
+    return None
+
+
+def _lr_mapped_in_parse(parse_result: Any) -> Optional[bool]:
+    """从 parse_result.registers.address_map.lr 判断 LR 是否已映射到代码段。"""
+    if not isinstance(parse_result, dict):
+        return None
+    registers = parse_result.get("registers")
+    if not isinstance(registers, dict):
+        return None
+    address_map = registers.get("address_map")
+    if not isinstance(address_map, dict):
+        return None
+    lr = address_map.get("lr")
+    if not isinstance(lr, dict):
+        return None
+    if lr.get("mapped") is True:
+        return True
+    kind = str(lr.get("kind") or "").strip().lower()
+    if kind in _CODE_REGION_KINDS:
+        return True
+    if lr.get("mapped") is False:
+        return False
+    if kind in {"unknown", "null", ""}:
+        return False
+    return None
+
+
+def registers_unresolved_for_null_pc(
+    parse_result: Any,
+    crash_diagnosis: Any = None,
+) -> bool:
+    """PC 为空指针形态且无法借 LR/模块映射做确定性落点时返回真。
+
+    有寄存器文本不等于可定位：PC=0x1 时必须能把 LR（或其它返回地址）映射到模块，
+    否则只能靠栈名撞库，易误配。
+    """
+    if not _pc_null_like(parse_result):
+        return False
+    resolved = _diagnosis_has_resolved_registers(crash_diagnosis)
+    if resolved is None:
+        resolved = _lr_mapped_in_parse(parse_result)
+    return resolved is not True
+
+
 def evaluate_conclusion_readiness(
     *,
     parse_result: Any,
     code_context: Any = None,
+    crash_diagnosis: Any = None,
     scope: str = "full",
 ) -> Dict[str, Any]:
     """评估 Gate B。
@@ -159,6 +225,7 @@ def evaluate_conclusion_readiness(
     - ready: 是否允许调用 LLM 主张主根因 / 进入改码分析
     - gaps: [{id, field, message, how_to_fix}, ...]
     - os_version / os_type / version_gated_markers / crash_function_complete
+    - pc_null_like / registers_unresolved
     - user_message: 给用户/数字员工的补材说明
     """
     scope_norm = str(scope or "full").strip() or "full"
@@ -166,10 +233,29 @@ def evaluate_conclusion_readiness(
     os_type = extract_os_type(parse_result)
     markers = detect_version_gated_apis(code_context)
     complete = _crash_function_complete(code_context)
+    pc_null_like = _pc_null_like(parse_result)
+    unresolved_regs = registers_unresolved_for_null_pc(parse_result, crash_diagnosis)
     gaps: List[Dict[str, str]] = []
 
     # 仅 full / gen_prompt_only 需要结论完备性；解析/符号化 scope 不拦。
     if scope_norm in {"full", "gen_prompt_only"}:
+        if unresolved_regs:
+            gaps.append(
+                {
+                    "id": "unresolved_registers_for_null_pc",
+                    "field": _REG_MAP_FIELD,
+                    "message": (
+                        "PC 落在 0/0x1 等非法地址，且寄存器地址未能映射到模块/代码段"
+                        "（缺模块加载列表或内存映射，或 LR 无法解析）；"
+                        "此时无法做确定性源码落点，不宜仅按栈符号名撞库后主张主根因或自动改码。"
+                    ),
+                    "how_to_fix": (
+                        "请补充完整系统崩溃日志原文（须含模块加载列表与寄存器段），"
+                        "并提供与崩溃版本一致的符号文件；补齐后把同一条链接再发一次。"
+                    ),
+                }
+            )
+
         if markers and not os_version:
             gaps.append(
                 {
@@ -185,9 +271,6 @@ def evaluate_conclusion_readiness(
                     ),
                 }
             )
-        elif markers and os_version and _pc_null_like(parse_result):
-            # 有系统版本：不阻断，但标记需在提示词里强制按版本裁剪假说。
-            pass
 
         if complete is False and markers:
             gaps.append(
@@ -216,7 +299,8 @@ def evaluate_conclusion_readiness(
         "os_version": os_version or None,
         "version_gated_markers": markers,
         "crash_function_complete": complete,
-        "pc_null_like": _pc_null_like(parse_result),
+        "pc_null_like": pc_null_like,
+        "registers_unresolved": unresolved_regs,
         "gaps": gaps,
         "user_message": user_message,
     }

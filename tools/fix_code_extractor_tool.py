@@ -14,10 +14,13 @@ from tool_system.tool import BaseTool, ToolDefinition
 from services.code_fixer import (
     CodeFixer,
     extract_candidate_nodes,
+    extract_analysis_file_hint_edits,
     _extract_include_directive_edits,
     _extract_member_declaration_edits,
     _extract_global_declaration_edits,
     _extract_required_function_names_from_analysis,
+    _extract_simple_function_name,
+    _normalize_code_for_equivalence,
     _ensure_owner_class_methods_in_targets,
     _select_required_targets,
     _contains_placeholder_code,
@@ -154,38 +157,102 @@ class FixCodeExtractorTool(BaseTool):
                 code_context, required_names, required_targets
             )
 
+        code_roots = [
+            str(p) for p in (input_data.get("code_roots") or []) if str(p or "").strip()
+        ]
         fixer = CodeFixer(llm_adapter=None)
         # 机器可读通道优先：先解析 ```json {"fix_edits": [...]} ```，作为权威修复来源。
         structured_edits = self._scan_structured_fix_edits(analysis_text)
+        # 带文件提示的代码围栏：头文件内联默认虚函数不在 04b 候选里时，靠它精确定位。
+        hinted_edits = extract_analysis_file_hint_edits(
+            analysis_text,
+            candidate_nodes=candidate_nodes,
+            code_roots=code_roots,
+        )
         text_fix_plan = fixer._try_extract_fix_plan_from_analysis(
             analysis_text=analysis_text,
             candidate_nodes=candidate_nodes,
             required_targets=required_targets,
+            code_roots=code_roots,
         )
-        if structured_edits:
-            primary_edits: List[Dict[str, Any]] = list(structured_edits)
-            seen_keys = {
-                (e.get("file") or "", e.get("function_signature") or "")
-                for e in primary_edits
-            }
-            text_edits = (
-                text_fix_plan.get("edits")
-                if isinstance(text_fix_plan, dict) and isinstance(text_fix_plan.get("edits"), list)
-                else []
-            )
-            text_added = 0
-            for e in text_edits:
-                if not isinstance(e, dict):
+        text_edits = (
+            text_fix_plan.get("edits")
+            if isinstance(text_fix_plan, dict) and isinstance(text_fix_plan.get("edits"), list)
+            else []
+        )
+        primary_edits: List[Dict[str, Any]] = []
+        seen_keys: set = set()
+
+        def _append_edit(edit: Any) -> bool:
+            """按 (file, signature) 去重后加入 primary。"""
+            if not isinstance(edit, dict):
+                return False
+            key = (str(edit.get("file") or ""), str(edit.get("function_signature") or ""))
+            if key in seen_keys:
+                return False
+            seen_keys.add(key)
+            primary_edits.append(edit)
+            return True
+
+        for edit in structured_edits:
+            _append_edit(edit)
+        hinted_added = 0
+        for edit in hinted_edits:
+            if _append_edit(edit):
+                hinted_added += 1
+        hinted_names = {
+            _extract_simple_function_name(str(e.get("function_signature") or ""))
+            for e in hinted_edits
+            if str(e.get("function_signature") or "").strip()
+        }
+        hinted_files_by_name: Dict[str, set] = {}
+        for edit in hinted_edits:
+            name = _extract_simple_function_name(str(edit.get("function_signature") or ""))
+            if name:
+                hinted_files_by_name.setdefault(name, set()).add(str(edit.get("file") or ""))
+        hinted_replacement_texts = {
+            _normalize_code_for_equivalence(str(edit.get("replacement_code") or ""))
+            for edit in hinted_edits
+        }
+        text_added = 0
+        for edit in text_edits:
+            if not isinstance(edit, dict):
+                continue
+            name = _extract_simple_function_name(str(edit.get("function_signature") or ""))
+            file_path = str(edit.get("file") or "")
+            if name in hinted_names and file_path not in hinted_files_by_name.get(name, set()):
+                # 同一段头文件代码块被误分配给同名 .cpp 目标时跳过；
+                # 若模型另给了不同的 .cpp 代码块，仍保留。
+                replacement_norm = _normalize_code_for_equivalence(
+                    str(edit.get("replacement_code") or "")
+                )
+                if replacement_norm in hinted_replacement_texts:
                     continue
-                key = (str(e.get("file") or ""), str(e.get("function_signature") or ""))
-                if key in seen_keys:
-                    continue
-                seen_keys.add(key)
-                primary_edits.append(e)
+            if _append_edit(edit):
                 text_added += 1
-            summary = str(text_fix_plan.get("summary", "")) if isinstance(text_fix_plan, dict) else ""
-            fix_plan: Any = {"summary": summary, "edits": primary_edits}
-            fix_source = "mixed" if text_added > 0 else "structured"
+        if primary_edits:
+            summary = (
+                str(text_fix_plan.get("summary", ""))
+                if isinstance(text_fix_plan, dict)
+                else ""
+            )
+            default_summary = (
+                "structured_fix_edits"
+                if structured_edits and not hinted_added and not text_added
+                else "analysis_file_hint"
+            )
+            fix_plan: Any = {
+                "summary": summary or default_summary,
+                "edits": primary_edits,
+            }
+            if structured_edits and (hinted_added or text_added):
+                fix_source = "mixed"
+            elif structured_edits:
+                fix_source = "structured"
+            elif hinted_added:
+                fix_source = "analysis_file_hint" if not text_added else "mixed"
+            else:
+                fix_source = "text"
         else:
             fix_plan = text_fix_plan
             fix_source = "text"

@@ -95,6 +95,7 @@ def _prepare_http_run_body(body: Dict[str, Any]) -> Dict[str, Any]:
         "run_regression_verification",
         "generate_reproduction_by_llm",
         "bypass_repair_gate",
+        "bypass_code_location_gate",
         "reuse_crash_cache",
         "reuse_source_cache",
     ):
@@ -955,6 +956,7 @@ def _health_package_info() -> Dict[str, Any]:
         "http_apply_ai_fixes": True,
         "cli_apply_ai_fixes": cli_apply_default,
         "http_bypass_repair_gate": True,
+        "http_bypass_code_location_gate": False,
         "http_reuse_crash_cache": True,
         "http_reuse_source_cache": True,
     }
@@ -972,6 +974,7 @@ def _run_fingerprint(body: Dict[str, Any]) -> str:
         "sdk_version": body.get("sdk_version"),
         "apply_ai_fixes": body.get("apply_ai_fixes"),
         "bypass_repair_gate": body.get("bypass_repair_gate"),
+        "bypass_code_location_gate": body.get("bypass_code_location_gate"),
         "reuse_crash_cache": body.get("reuse_crash_cache"),
         "reuse_source_cache": body.get("reuse_source_cache"),
         "output_format": body.get("output_format"),
@@ -1317,6 +1320,14 @@ def _build_cli_cmd(req: RunRequest) -> Tuple[list, Optional[str]]:
     ):
         cmd += [
             "--bypass-repair-gate" if req.bypass_repair_gate else "--no-bypass-repair-gate"
+        ]
+    if bool(getattr(req, "bypass_code_location_gate", False)) != bool(
+        getattr(defaults, "bypass_code_location_gate", False)
+    ):
+        cmd += [
+            "--bypass-code-location-gate"
+            if req.bypass_code_location_gate
+            else "--no-bypass-code-location-gate"
         ]
     if bool(getattr(req, "reuse_crash_cache", True)) != bool(
         getattr(defaults, "reuse_crash_cache", True)

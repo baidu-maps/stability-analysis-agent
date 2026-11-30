@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.9] - 2026-11-30
+
+### Added
+
+- Gate C 代码定位门控（`code_location_readiness`）：`scope=full` + `prompt_mode=fix` + 自动改码时，若 04b 没有可替换的崩溃函数候选，在调用大模型前停止并返回 `skipped_no_usable_code`（`NO_EDITABLE_FUNCTION`）。
+- `--bypass-code-location-gate` / HTTP `bypass_code_location_gate`（默认 `false`）：显式跳过 Gate C，允许继续进入分析/上下文循环。
+
+### Fixed
+
+- 补丁提取支持头文件内联默认虚函数：一行完整函数可作为候选；分析带文件提示时精确落到头文件，不再误分配给同名派生类 `.cpp`；写回保留类体缩进和 `public/private/protected` 访问修饰符。
+- 必改目标选择：同名函数优先真实 `.cpp/.mm` 实现，降权头文件 `V_NULL`/`nullptr` 单行接口桩，避免服务端把 `BaseMapInterface.h` 默认虚函数当成唯一落点后 `missing_required`。
+- Gate B：当 PC 为 `0/0x1` 等空指针形态且寄存器未能映射到模块/代码段（缺模块加载列表 / 内存映射或 LR 无法解析）时提前停止大模型，避免仅按栈名误配源码后改码。
+
 ## [1.7.8] - 2026-11-27
 
 ### Fixed

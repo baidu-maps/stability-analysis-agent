@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 # --- error codes ---
 NO_FRAMES_IN_CODE_ROOT = "NO_FRAMES_IN_CODE_ROOT"
 NO_EXTRACTABLE_CONTEXT = "NO_EXTRACTABLE_CONTEXT"
+NO_EDITABLE_FUNCTION = "NO_EDITABLE_FUNCTION"
 
 _USER_MESSAGES: Dict[str, str] = {
     NO_FRAMES_IN_CODE_ROOT: (
@@ -19,6 +20,11 @@ _USER_MESSAGES: Dict[str, str] = {
         "未能从堆栈提取可分析的源码上下文。"
         "请确认 addr2line/库目录正确，且栈顶为工程内符号"
         "（Android/Harmony 需 C++；iOS/macOS 可含 ObjC，但仍会跳过纯系统库帧）。"
+    ),
+    NO_EDITABLE_FUNCTION: (
+        "已定位到源码片段，但没有找到可替换的崩溃函数候选。"
+        "请确认崩溃函数能在本次代码分支中找到；"
+        "Android/Harmony 还需确认符号化后的函数名与源码一致。"
     ),
 }
 

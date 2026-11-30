@@ -12,6 +12,7 @@ import json
 import hashlib
 import difflib
 import logging
+import os
 import re
 import sys
 import time
@@ -315,6 +316,16 @@ def _extract_owner_and_name(signature: str) -> Tuple[str, str]:
     return "", _extract_simple_function_name(text)
 
 
+def _is_complete_function_block(block: str) -> bool:
+    """判断文本是否为花括号闭合的完整函数块（允许头文件一行内联实现）。"""
+    text = str(block or "").strip()
+    if not text or "{" not in text or "}" not in text:
+        return False
+    if text.count("{") != text.count("}"):
+        return False
+    return not _contains_placeholder_code(text)
+
+
 def edit_allowed_by_prompt_complete_body(
     signature: str,
     code_context: Optional[Dict[str, Any]],
@@ -345,9 +356,9 @@ def edit_allowed_by_prompt_complete_body(
             or _extract_simple_function_name(node_sig) == _extract_simple_function_name(signature)
         ):
             continue
-        if isinstance(snippet, list) and len(snippet) >= 2:
+        if isinstance(snippet, list) and snippet:
             joined = "\n".join(str(x) for x in snippet)
-            if "{" in joined and "}" in joined:
+            if _is_complete_function_block(joined):
                 return None
     if not allowed_sigs:
         return "提示词中没有完整函数体，已拒绝自动改码"
@@ -564,6 +575,27 @@ def _adapt_replacement_indent(replacement: str, old_block: str) -> str:
     text = str(replacement or "")
     if not text or not old:
         return text
+    # 头文件类内联方法：模型常从列 0 输出方法定义，而原块带类体缩进。
+    # 先把类体基础缩进补到每一行，再做 Tab/空格换算。
+    if not _is_type_skeleton_block(old):
+        old_base = ""
+        for line in old.splitlines():
+            if line.strip():
+                old_base = re.match(r"^[ \t]*", line).group(0)
+                break
+        repl_has_base = False
+        for line in text.splitlines():
+            if line.strip():
+                repl_has_base = bool(re.match(r"^[ \t]+", line))
+                break
+        if old_base and not repl_has_base:
+            had_trailing_newline = text.endswith(("\n", "\r\n"))
+            text = "\n".join(
+                (old_base + line) if line.strip() else line
+                for line in text.splitlines()
+            )
+            if had_trailing_newline:
+                text += "\n"
     style, width = _detect_indent_unit(old)
     repl_style, repl_width = _detect_indent_unit(text)
     if style == repl_style and (style == "tab" or width == repl_width):
@@ -1481,6 +1513,31 @@ def analysis_proposed_fix(analysis_text: str) -> bool:
     return bool(_required_names_from_sections(text))
 
 
+def _function_name_from_required_text(line: str) -> str:
+    """从必改清单的一行里提取函数名；忽略 `文件:行号` 和纯路径。"""
+    raw = str(line or "")
+    segments = re.findall(r"`([^`]+)`", raw) + re.findall(r"\*\*([^*]+)\*\*", raw)
+    segments.append(raw)
+    for seg in reversed(segments):
+        text = str(seg or "").strip()
+        if not text:
+            continue
+        text = re.sub(r"^(?:[-*]|\d+[.)])\s*", "", text).strip()
+        if re.fullmatch(r"[A-Za-z_][\w./\\-]*\.(?:h|hpp|hh|hxx|c|cc|cpp|cxx|m|mm)", text):
+            continue
+        if re.fullmatch(r"[A-Za-z_][\w./\\-]*:\d+", text):
+            continue
+        match = re.search(r"((?:[A-Za-z_]\w*::)*~?[A-Za-z_]\w*)\s*\(([^()]*)\)", text)
+        if not match:
+            continue
+        name = match.group(1)
+        params = match.group(2).strip()
+        if name.split("::")[-1] in _SKIP_REQUIRED_NAMES:
+            continue
+        return f"{name}({params})" if params else f"{name}()"
+    return ""
+
+
 def _required_names_from_sections(analysis_text: str) -> List[str]:
     """只从「必改函数」类小节的列表项里取函数名。"""
     names: List[str] = []
@@ -1496,24 +1553,14 @@ def _required_names_from_sections(analysis_text: str) -> List[str]:
             break
         if not in_section:
             continue
-        # 支持两种格式：
-        # 1. `FuncName()` (backtick)
-        m = re.match(r"^(?:[-*]|\d+[.)]\s*)\s*(?:\*{0,2})\s*`([^`]+)`", line)
-        if m:
-            _append_unique_name(names, m.group(1))
+        # 只处理列表项，避免把「相关代码」围栏里的函数引用当成必改目标。
+        if not re.match(r"^(?:[-*]|\d+[.)])\s*", line):
             continue
-        # 2. **FuncName()** (bold markdown)
-        m2 = re.match(r"^(?:[-*]|\d+[.)]\s*)\s*\*\*([^*]+)\*\*", line)
-        if m2:
-            # 提取函数名部分（去掉描述性文字如"CVTask 类声明（成员变量）"）
-            name_candidate = m2.group(1).strip()
-            # 必须包含 '(' 才是函数（排除描述性条目如"CVTask 类声明"）
-            if "(" in name_candidate:
-                # 取到 ')' 为止的部分作为函数名
-                paren_end = name_candidate.find(")")
-                if paren_end >= 0:
-                    name_candidate = name_candidate[: paren_end + 1]
-                _append_unique_name(names, name_candidate)
+        # 一行里可能同时有「文件:行号」和函数名（如 `Foo.h:12` `Bar()`）。
+        # 只提取真正的函数名，避免把路径当成必改目标。
+        inferred = _function_name_from_required_text(line)
+        if inferred:
+            _append_unique_name(names, inferred)
     return names
 
 
@@ -1641,10 +1688,50 @@ def _build_candidate_node_from_current_source(
     }
 
 
+def _candidate_preference_score(node: Dict[str, Any]) -> int:
+    """给必改候选打分：优先真实 .cpp/.mm 实现，降权头文件 V_NULL 接口桩。"""
+    path = str(node.get("file") or "").replace("\\", "/").lower()
+    snippet = node.get("snippet")
+    if isinstance(snippet, list):
+        text = "\n".join(str(line) for line in snippet)
+    else:
+        text = str(snippet or "")
+    compact = " ".join(text.split())
+    score = 0
+    if path.endswith((".cpp", ".cc", ".cxx", ".mm", ".m", ".c")):
+        score += 100
+    elif path.endswith((".h", ".hpp", ".hh", ".hxx")):
+        score -= 40
+    if "/jni/" in path or "/nativesrc/" in path or "native_" in Path(path).name:
+        score += 20
+    stub_markers = ("return V_NULL", "return nullptr", "return NULL", "return 0;")
+    if any(marker in compact for marker in stub_markers):
+        if compact.count("{") <= 1 and compact.count("}") <= 1 and len(compact) < 160:
+            score -= 200
+    if re.search(r"\bvirtual\b", compact) and path.endswith((".h", ".hpp", ".hh", ".hxx")):
+        score -= 20
+    return score
+
+
+def _pick_best_candidate(matches: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """在同名命中里取偏好分最高者；同分保持原顺序。"""
+    if not matches:
+        return None
+    best = matches[0]
+    best_score = _candidate_preference_score(best)
+    for node in matches[1:]:
+        score = _candidate_preference_score(node)
+        if score > best_score:
+            best = node
+            best_score = score
+    return best
+
+
 def _select_required_targets(
     candidate_nodes: List[Dict[str, Any]],
     required_names: List[str],
 ) -> List[Dict[str, str]]:
+    """按必改函数名从候选里选落点；同名时避开头文件 V_NULL 桩，优先实现文件。"""
     targets: List[Dict[str, str]] = []
     if not required_names:
         return targets
@@ -1658,31 +1745,34 @@ def _select_required_targets(
         selected: Optional[Dict[str, Any]] = None
         # 第一优先级：限定名直接匹配（避免 CVTask::Cancel 误命中其它类的 Cancel）
         if scope_prefix:
+            scoped_hits: List[Dict[str, Any]] = []
             for node in candidate_nodes:
                 sig = str(node.get("signature", ""))
                 if not sig:
                     continue
                 if name_text in sig or sig in name_text:
-                    selected = node
-                    break
+                    scoped_hits.append(node)
+            selected = _pick_best_candidate(scoped_hits)
             # 第二优先级：无作用域签名但同名（inline/声明场景通常无 Class:: 前缀）
             if selected is None and simple:
+                unscope_hits: List[Dict[str, Any]] = []
                 for node in candidate_nodes:
                     sig = str(node.get("signature", ""))
                     sig_simple = _extract_simple_function_name(sig)
                     if "::" in sig:
                         continue
                     if sig_simple == simple:
-                        selected = node
-                        break
-        # 最后兜底：原有简单名匹配
+                        unscope_hits.append(node)
+                selected = _pick_best_candidate(unscope_hits)
+        # 最后兜底：原有简单名匹配（同名多文件时按实现偏好择优）
         if selected is None:
+            simple_hits: List[Dict[str, Any]] = []
             for node in candidate_nodes:
                 sig = str(node.get("signature", ""))
                 sig_simple = _extract_simple_function_name(sig)
                 if name_text in sig or sig in name_text or (simple and simple == sig_simple):
-                    selected = node
-                    break
+                    simple_hits.append(node)
+            selected = _pick_best_candidate(simple_hits)
 
         if selected is not None:
             targets.append(
@@ -2022,6 +2112,8 @@ def _declaration_cut_index(source: str, name_index: int) -> int:
         prev_start = source.rfind("\n", 0, prev_end) + 1
         prev = source[prev_start:cut].strip()
         if not prev or prev.startswith(("//", "/*", "*", "#")):
+            break
+        if re.fullmatch(r"(?:public|private|protected)\s*:\s*", prev):
             break
         if prev.endswith((";", "}", "{")):
             break
@@ -2701,17 +2793,46 @@ def _graph_has_read_file_candidates(code_context: Dict[str, Any]) -> bool:
     return False
 
 
+def _full_function_block_from_source(source: str, signature: str) -> Optional[str]:
+    """从源码截出完整函数块，包含 virtual/返回类型等声明前缀。
+
+    `replace_function_block(..., replacement="")` 在签名较短（如 ``CreateDuplicate()``）
+    时只从函数名开始截取，会丢掉 ``virtual IVMapbaseInterface*`` 前缀。这里用一个
+    占位完整定义触发声明起点回退，确保头文件内联实现也能拿到整行。
+    """
+    text = str(source or "")
+    sig = str(signature or "").strip()
+    if not text or not sig:
+        return None
+    func_name = _extract_simple_function_name(sig)
+    dummy = f"{sig} {{ }}"
+    if func_name and func_name not in dummy:
+        dummy = f"{func_name}() {{ }}"
+    _new_source, block = CodeFixer.replace_function_block(text, sig, dummy)
+    if not block or not _extracted_block_matches_signature(block, sig):
+        return None
+    # 纯声明（签名与左花括号之间有分号）不是可替换定义，避免把下一个函数一起吞掉。
+    sig_at = block.find(sig)
+    if sig_at < 0:
+        func_at = block.find(func_name) if func_name else -1
+        sig_at = func_at if func_at >= 0 else 0
+    brace_at = block.find("{", sig_at)
+    if brace_at < 0 or ";" in block[sig_at:brace_at]:
+        return None
+    return block
+
+
 def _candidate_node_from_defined_source(
     path: Path,
     source: str,
     signature: str,
 ) -> Optional[Dict[str, Any]]:
     """从已读源码切出与签名对应的完整函数，不使用行窗兜底。"""
-    _updated, block = CodeFixer.replace_function_block(source, signature, "")
-    if not block or not _extracted_block_matches_signature(block, signature):
+    block = _full_function_block_from_source(source, signature)
+    if not block:
         return None
     lines = str(block).splitlines()
-    if len(lines) < 2:
+    if len(lines) < 2 and not _is_complete_function_block(block):
         return None
     index = source.find(block)
     start_line = source.count("\n", 0, index) + 1 if index >= 0 else 1
@@ -3098,6 +3219,214 @@ def _extract_code_blocks_with_file_hint(analysis_text: str) -> List[Tuple[str, s
         if block:
             result.append((hint, block))
     return result
+
+
+_HINT_SEARCH_SKIP_DIRS = frozenset({
+    ".git", "node_modules", "build", "out", "target", ".gradle",
+    ".idea", ".vs", "__pycache__", ".cache",
+})
+
+
+def _resolve_analysis_hint_file(
+    hint: str,
+    candidate_nodes: List[Dict[str, Any]],
+    code_roots: List[str],
+) -> Optional[Path]:
+    """把分析里的文件名/相对路径解析到本次 code_root 内的真实文件。"""
+    text = str(hint or "").strip()
+    if not text:
+        return None
+    # 1) 候选节点已有点名文件：优先复用，避免全仓扫描。
+    for node in candidate_nodes or []:
+        path = Path(str(node.get("file") or ""))
+        if not path.name:
+            continue
+        if path.name == text or str(path).endswith(text):
+            return path
+    roots = [Path(str(root)) for root in (code_roots or []) if str(root or "").strip()]
+    # 2) 带目录的相对路径走 code_locator。
+    if roots and ("/" in text or "\\" in text):
+        try:
+            from services.code_locator import CodeLocatorService, LocatorConfig
+
+            hit = CodeLocatorService(LocatorConfig(max_code_length=0)).find_source_file(
+                text, [str(root) for root in roots]
+            )
+            if hit:
+                return Path(hit)
+        except Exception:
+            pass
+    # 3) 只有文件名时，在 code_root 内限量扫描。
+    name = Path(text).name
+    if not name or "." not in name:
+        return None
+    scanned = 0
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames
+                if d not in _HINT_SEARCH_SKIP_DIRS and not d.startswith(".")
+            ]
+            if name in filenames:
+                return Path(dirpath) / name
+            scanned += len(filenames)
+            if scanned > 50000:
+                break
+    return None
+
+
+def extract_analysis_file_hint_edits(
+    analysis_text: str,
+    *,
+    candidate_nodes: Optional[List[Dict[str, Any]]] = None,
+    code_roots: Optional[List[str]] = None,
+) -> List[Dict[str, str]]:
+    """从带文件提示的分析围栏提取精确函数级 edits。
+
+    头文件内联默认虚函数通常不在 04b 候选里；只要分析给出了文件提示，且源码中
+    确有同一函数，这里就把它解析成 `(file, signature, replacement_code)`。
+    """
+    pairs = _extract_code_blocks_with_file_hint(analysis_text)
+    if not pairs:
+        return []
+    edits_by_key: Dict[Tuple[str, str], Dict[str, str]] = {}
+    for hint, block in pairs:
+        text = str(block or "").strip()
+        if not text or _is_type_skeleton_block(text):
+            continue
+        if not _is_complete_function_block(text):
+            continue
+        block_sig = _extract_block_signature(text)
+        if not block_sig or "(" not in block_sig:
+            continue
+        path = _resolve_analysis_hint_file(hint, candidate_nodes or [], list(code_roots or []))
+        if path is None or not path.is_file():
+            continue
+        try:
+            source, _encoding = _try_read_source_raw(path)
+        except Exception:
+            continue
+        full_block = _full_function_block_from_source(source, block_sig)
+        if not full_block:
+            simple = _extract_simple_function_name(block_sig)
+            if simple:
+                full_block = _full_function_block_from_source(source, f"{simple}()")
+        if not full_block:
+            continue
+        source_sig = _extract_block_signature(full_block)
+        if not source_sig:
+            continue
+        if _extract_simple_function_name(source_sig) != _extract_simple_function_name(block_sig):
+            continue
+        if not _replacement_signature_compatible(source_sig, text):
+            continue
+        # 引用原文不算补丁；只有与源码语义不同的最后一个块才作为修改。
+        if _normalize_code_for_equivalence(text) == _normalize_code_for_equivalence(full_block):
+            continue
+        try:
+            key = (str(path.resolve()), sanitize_function_signature(source_sig))
+        except Exception:
+            key = (str(path), sanitize_function_signature(source_sig))
+        edits_by_key[key] = {
+            "file": str(path),
+            "function_signature": sanitize_function_signature(source_sig),
+            "replacement_code": text,
+            "reason": "analysis_file_hint",
+        }
+    return list(edits_by_key.values())
+
+
+def promote_analysis_file_hint_candidates(
+    code_context: Dict[str, Any],
+    *,
+    analysis_text: str,
+    code_roots: List[str],
+) -> List[Dict[str, Any]]:
+    """把分析点名且带文件提示的头文件/源码函数补成候选节点。"""
+    if not isinstance(code_context, dict):
+        return []
+    graph = code_context.get("graph")
+    if not isinstance(graph, dict):
+        graph = {}
+        code_context["graph"] = graph
+    nodes = graph.get("nodes")
+    if not isinstance(nodes, list):
+        nodes = []
+        graph["nodes"] = nodes
+    existing_keys: Set[Tuple[str, str]] = set()
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        try:
+            key = (str(Path(str(node.get("file") or "")).resolve()), str(node.get("signature") or ""))
+        except Exception:
+            key = (str(node.get("file") or ""), str(node.get("signature") or ""))
+        existing_keys.add(key)
+    built: List[Dict[str, Any]] = []
+    edits = extract_analysis_file_hint_edits(
+        analysis_text,
+        candidate_nodes=nodes,
+        code_roots=code_roots,
+    )
+    for edit in edits:
+        path = Path(str(edit.get("file") or ""))
+        sig = str(edit.get("function_signature") or "")
+        if not str(path) or not sig:
+            continue
+        try:
+            key = (str(path.resolve()), sig)
+        except Exception:
+            key = (str(path), sig)
+        if key in existing_keys:
+            continue
+        try:
+            source, _encoding = _try_read_source_raw(path)
+        except Exception:
+            continue
+        node = _candidate_node_from_defined_source(path, source, sig)
+        if not node:
+            continue
+        node["origin"] = "analysis_file_hint"
+        nodes.append(node)
+        existing_keys.add(key)
+        built.append(node)
+    return built
+
+
+def _match_candidate_for_block(
+    candidate_nodes: List[Dict[str, Any]],
+    func_name: str,
+    block: str,
+) -> Optional[Dict[str, Any]]:
+    """按块签名给同名候选排序：精确签名 > 头文件无作用域内联 > 其它。"""
+    simple = _extract_simple_function_name(
+        func_name if "(" in str(func_name) else f"{func_name}()"
+    )
+    if not simple:
+        return None
+    candidates = [
+        node for node in candidate_nodes
+        if _extract_simple_function_name(str(node.get("signature") or "")) == simple
+    ]
+    if not candidates:
+        return None
+    block_sig = _extract_block_signature(block)
+    if block_sig:
+        for node in candidates:
+            if signatures_match(str(node.get("signature") or ""), block_sig):
+                return node
+    block_is_inline = bool(re.search(r"\bvirtual\b", block)) or (
+        block.count("\n") <= 1 and "{" in block
+    )
+    if block_is_inline:
+        for node in candidates:
+            if "::" not in str(node.get("signature") or ""):
+                return node
+        # 头文件风格的内联定义不能落到同名 Class::method 的 .cpp 上。
+        return None
+    return candidates[0]
 
 
 def _extract_unfenced_code_blocks(analysis_text: str) -> List[str]:
@@ -4039,35 +4368,60 @@ class CodeFixer:
         analysis_text: str,
         candidate_nodes: List[Dict[str, Any]],
         required_targets: List[Dict[str, str]],
+        code_roots: Optional[List[str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """尝试直接从 Phase 4 的分析文本中提取修复代码构造 fix_plan。
 
-        如果能为所有 required_targets（或至少有 candidate 匹配的目标）提取到
-        有效的 replacement_code，则返回 fix_plan dict；否则返回 None 表示需要走 LLM。
+        优先使用分析里带文件提示的精确 edits（支持头文件内联默认虚函数），
+        再与 required_targets / 其余代码围栏合并；否则返回 None 表示需要走 LLM。
         """
         if not analysis_text or not candidate_nodes:
             return None
-        # 确定需要覆盖的目标
-        if required_targets:
-            targets = required_targets
-        else:
-            # required_targets 为空但存在 candidate_nodes：
-            # 直接从 analysis_text 中所有代码块提取可用的修复函数
+        hinted_edits = extract_analysis_file_hint_edits(
+            analysis_text,
+            candidate_nodes=candidate_nodes,
+            code_roots=code_roots,
+        )
+        hinted_targets = [
+            {
+                "file": str(edit.get("file") or ""),
+                "function_signature": str(edit.get("function_signature") or ""),
+            }
+            for edit in hinted_edits
+        ]
+        targets: List[Dict[str, str]] = []
+        seen_targets: Set[Tuple[str, str]] = set()
+
+        def _add_target(target: Dict[str, str]) -> None:
+            key = (str(target.get("file") or ""), str(target.get("function_signature") or ""))
+            if key in seen_targets:
+                return
+            seen_targets.add(key)
+            targets.append(target)
+
+        for target in required_targets or []:
+            _add_target(target)
+        for target in hinted_targets:
+            _add_target(target)
+
+        if not required_targets:
+            hinted_block_texts = {
+                str(block or "").strip()
+                for _hint, block in _extract_code_blocks_with_file_hint(analysis_text)
+            }
             blocks = _extract_code_blocks(analysis_text)
-            if not blocks:
+            if not blocks and not targets:
                 return None
             # 尝试匹配 analysis 中提到的函数名（required_names 可能已提取出来）
             # 用第一个 candidate 的 file 作为默认文件路径
             default_file = candidate_nodes[0].get("file", "") if candidate_nodes else ""
-            # 扫描所有代码块中的函数
-            targets = []
             for code in blocks:
+                if str(code or "").strip() in hinted_block_texts:
+                    continue
                 # class/struct 骨架（常含 // ... 占位）不能整块替换；跳过该围栏，
                 # 继续扫描后续独立的 Class::method 完整函数围栏。
-                # 函数体内的 struct sigaction 不算骨架。
                 if _is_type_skeleton_block(code):
                     continue
-                # 尝试找到完整的函数定义
                 func_pattern = re.compile(
                     r"(?:[\w:*&<>,\s]+?\s+)?(~?\w+(?:::\w+)*)\s*\([^)]*\)"
                     r"(?:\s*(?:const|override|noexcept|final))*"
@@ -4083,52 +4437,57 @@ class CodeFixer:
                 )
                 for m in match_iters:
                     func_name = m.group(1)
-                    # 排除控制语句
                     if func_name in ("if", "else", "for", "while", "switch", "do", "catch", "try"):
                         continue
-                    # 排除初始化列表中的成员（如 m_name(x) 后跟 {）：
-                    # 检查匹配位置前面同一行是否包含 ':' 或 ',' 表明是初始化列表
                     line_start_pos = code.rfind("\n", 0, m.start())
                     line_start_pos = line_start_pos + 1 if line_start_pos >= 0 else 0
                     prefix_on_line = code[line_start_pos:m.start()].strip()
                     if prefix_on_line.endswith(":") or prefix_on_line.endswith(","):
                         continue
-                    # 排除成员变量名模式 (m_ 前缀在初始化列表中常见)
                     if func_name.startswith("m_"):
                         continue
-                    matched_node = next(
-                        (
-                            node
-                            for node in candidate_nodes
-                            if signatures_match(
-                                str(node.get("signature") or ""),
-                                func_name if "(" in func_name else f"{func_name}()",
-                            )
-                            or _extract_simple_function_name(str(node.get("signature") or ""))
-                            == func_name
-                        ),
-                        None,
-                    )
+                    matched_node = _match_candidate_for_block(candidate_nodes, func_name, code)
+                    if matched_node is None and (
+                        re.search(r"\bvirtual\b", code)
+                        or (code.count("\n") <= 1 and "{" in code)
+                    ):
+                        # 头文件风格内联定义且没有无作用域候选：不猜 .cpp 文件。
+                        continue
                     sig = str((matched_node or {}).get("signature") or "").strip() or (func_name + "(")
                     target_file = str((matched_node or {}).get("file") or default_file)
-                    # 确认能从此块提取出完整函数
                     block = _extract_function_block_from_code(code, m.start())
                     if block and block.strip():
-                        # 去重
-                        if not any(t.get("function_signature") == sig for t in targets):
-                            targets.append({"file": target_file, "function_signature": sig})
+                        _add_target({"file": target_file, "function_signature": sig})
             if not targets:
                 return None
+        hinted_by_key = {
+            (str(edit.get("file") or ""), str(edit.get("function_signature") or "")): edit
+            for edit in hinted_edits
+        }
         edits: List[Dict[str, Any]] = []
         missing_targets: List[str] = []
         for t in targets:
             sig = str(t.get("function_signature", ""))
             file_path = str(t.get("file", ""))
+            hinted = hinted_by_key.get((file_path, sanitize_function_signature(sig)))
+            if hinted is not None:
+                edits.append(dict(hinted))
+                continue
             replacement = _extract_replacement_from_analysis(analysis_text, sig)
+            # 防止把头文件块误分配给同名 .cpp 目标：文本完全相同时视为同一块。
+            if replacement:
+                for hint_edit in hinted_edits:
+                    hint_sig = str(hint_edit.get("function_signature") or "")
+                    if _extract_simple_function_name(hint_sig) != _extract_simple_function_name(sig):
+                        continue
+                    if str(hint_edit.get("file") or "") == file_path:
+                        continue
+                    if replacement.strip() == str(hint_edit.get("replacement_code") or "").strip():
+                        replacement = ""
+                        break
             if not replacement:
                 missing_targets.append(sig or file_path or "<unknown>")
                 continue
-            # 提取阶段只过滤占位/空代码，不做业务或语义门禁。
             if not replacement.strip():
                 missing_targets.append(sig or file_path or "<unknown>")
                 continue
@@ -4146,7 +4505,10 @@ class CodeFixer:
                 f"{len(edits)} extracted, {len(missing_targets)} missing/invalid. "
                 f"missing={missing_targets[:8]}"
             )
-        return {"summary": "fast_path_from_analysis", "edits": edits}
+        summary = "fast_path_from_analysis"
+        if any(str(e.get("reason") or "") == "analysis_file_hint" for e in edits):
+            summary = "analysis_file_hint"
+        return {"summary": summary, "edits": edits}
 
     def generate_and_apply(
         self,
@@ -4207,6 +4569,13 @@ class CodeFixer:
         )
         if promoted:
             logger.info("[CodeFixer] 从已读源码补齐候选函数 %s 个", len(promoted))
+        hinted_promoted = promote_analysis_file_hint_candidates(
+            code_context,
+            analysis_text=analysis_text,
+            code_roots=list(code_roots or []),
+        )
+        if hinted_promoted:
+            logger.info("[CodeFixer] 从分析文件提示补齐候选函数 %s 个", len(hinted_promoted))
         _refresh_located_function_snippets(code_context)
         candidate_nodes = extract_candidate_nodes(code_context)
         router_state = result.get("_llm_router_state") if isinstance(result, dict) else None
@@ -4244,6 +4613,7 @@ class CodeFixer:
                 skipped_reason="evidence_gate",
                 no_fix_reason="gate_blocked",
             )
+
         def _supplement_repair_patch() -> bool:
             """分析抽不出可落盘补丁时，用完整函数再要一次修复代码。"""
             nonlocal analysis_text, candidate_nodes
@@ -4264,6 +4634,11 @@ class CodeFixer:
                 code_context,
                 analysis_text=analysis_text,
                 context_session=session_dict,
+                code_roots=list(code_roots or []),
+            )
+            promote_analysis_file_hint_candidates(
+                code_context,
+                analysis_text=analysis_text,
                 code_roots=list(code_roots or []),
             )
             _refresh_located_function_snippets(code_context)
@@ -4779,11 +5154,13 @@ class CodeFixer:
                 continue
             # 仅拦截「同名转发 + 整函数入口判空」；其余质量由提示词与人工 review 控制。
             eol = _source_newline_style(original)
-            replacement_code = _adapt_replacement_indent(replacement_code, old_block or "")
-            replacement_code = _align_leading_newline(old_block or "", replacement_code)
             simple_name = _extract_simple_function_name(signature)
             if simple_name and old_block and _source_defines_function(replacement_code, simple_name):
                 old_block = _expand_block_to_declaration(original, old_block, simple_name)
+            # 先扩到声明起点（吃掉类体缩进和返回类型），再对齐缩进；
+            # 否则头文件内联方法会丢掉类体 Tab。
+            replacement_code = _adapt_replacement_indent(replacement_code, old_block or "")
+            replacement_code = _align_leading_newline(old_block or "", replacement_code)
             replace_at = original.find(old_block or "")
             if replace_at >= 0:
                 replacement_code = _ensure_newline_before_replacement(

@@ -93,6 +93,23 @@ class BuildCliCmdTests(unittest.TestCase):
         self.assertNotIn("--no-bypass-repair-gate", default_cmd)
         self.assertNotIn("--bypass-repair-gate", default_cmd)
 
+    def test_bypass_code_location_gate(self) -> None:
+        """HTTP true maps to --bypass-code-location-gate; default false omits the flag."""
+        req = run_request_from_dict(
+            {
+                "crash_log": "/tmp/a.crash",
+                "bypass_code_location_gate": True,
+            }
+        )
+        cmd, _ = _build_cli_cmd(req)
+        self.assertIn("--bypass-code-location-gate", cmd)
+        self.assertNotIn("--no-bypass-code-location-gate", cmd)
+
+        default_req = run_request_from_dict({"crash_log": "/tmp/a.crash"})
+        default_cmd, _ = _build_cli_cmd(default_req)
+        self.assertNotIn("--bypass-code-location-gate", default_cmd)
+        self.assertNotIn("--no-bypass-code-location-gate", default_cmd)
+
     def test_no_reuse_crash_cache(self) -> None:
         """HTTP false 映射为 --no-reuse-crash-cache；默认 true 不传旗标。"""
         req = run_request_from_dict(

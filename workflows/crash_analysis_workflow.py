@@ -1005,6 +1005,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 readiness = evaluate_conclusion_readiness(
                     parse_result=parse_result,
                     code_context=code_context,
+                    crash_diagnosis=crash_diagnosis,
                     scope=scope,
                 )
                 if not readiness.get("ready"):
@@ -1032,6 +1033,59 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                         if isinstance(memory_retrieval, dict)
                         else {},
                     )
+
+            # Gate C：改码可行性（有证据 ≠ 有可替换函数）。
+            # Gate B 通过只代表证据够分析；自动改码还要求 04b 里确有可替换的崩溃函数。
+            code_location_readiness: Dict[str, Any] = {}
+            if apply_ai_fixes and scope == "full":
+                from services.code_location_readiness import (
+                    NO_EDITABLE_FUNCTION,
+                    evaluate_code_location_readiness,
+                )
+
+                code_location_readiness = evaluate_code_location_readiness(
+                    code_context,
+                    platform=self.platform,
+                    prompt_mode=self._resolve_prompt_mode(problem),
+                    apply_ai_fixes=True,
+                    scope=scope,
+                    bypass=bool(problem.get("bypass_code_location_gate"))
+                    if isinstance(problem, dict) else False,
+                )
+                if code_location_readiness.get("blocking"):
+                    reason = str(code_location_readiness.get("reason_code") or "")
+                    message = str(code_location_readiness.get("user_message") or "").strip()
+                    logger.info(
+                        "[%s] code location readiness failed; stopping before LLM "
+                        "(reason=%s, candidates=%s)",
+                        self.definition.name,
+                        reason,
+                        code_location_readiness.get("candidate_count"),
+                    )
+                    print(
+                        "[code-location] 未找到可替换的崩溃函数，已停止大模型分析/自动改码",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    skip_context = dict(code_context) if isinstance(code_context, dict) else {}
+                    if reason:
+                        skip_context["error_code"] = reason
+                    if message:
+                        skip_context["user_message"] = message
+                        skip_context["error"] = message
+                    skill_result = self._return_skipped_no_usable_code(
+                        parse_result, resolved, skip_context, scope, problem
+                    )
+                    # 让 00_run_summary 的 fix_outcome 归因到源码定位，而不是 unknown。
+                    no_fix_reason = (
+                        "no_editable_function"
+                        if reason == NO_EDITABLE_FUNCTION
+                        else "pipeline_skipped"
+                    )
+                    skill_result["metadata"]["no_fix_reason"] = no_fix_reason
+                    skill_result["code_location_readiness"] = code_location_readiness
+                    skill_result["metadata"]["code_location_readiness"] = code_location_readiness
+                    return skill_result
 
             evidence_store = getattr(context, "evidence", None)
             if evidence_store is not None:
@@ -1189,6 +1243,11 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 total_steps=total_steps,
             )
 
+            final_metadata = self._metadata_with_llm_routing(
+                problem, problem_type=self.definition.problem_type
+            )
+            if code_location_readiness:
+                final_metadata["code_location_readiness"] = code_location_readiness
             return {
                 "status": "success",
                 "platform": self.platform,
@@ -1216,9 +1275,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 "vector_used": vector_used,
                 "memory_context": memory_context,
                 "memory_retrieval": memory_retrieval,
-                "metadata": self._metadata_with_llm_routing(
-                    problem, problem_type=self.definition.problem_type
-                ),
+                "code_location_readiness": code_location_readiness,
+                "metadata": final_metadata,
             }
 
         except Exception as e:
