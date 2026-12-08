@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.9.2] - 2026-12-08
+
+### Fixed
+
+- 修复 1.7.9.1 的 wheel 缺少 `core.output`：`.gitignore` 的 `output/` 同时匹配了包目录 `core/output/`，打包时被整段排除。现在只忽略仓库根目录的 `/output/`，`core.output` 继续列入 wheel packages。发版构建会在脱离源码树的前提下检查 `save_analyze_round_artifact` 和 `core.reasoning.analyze_pipeline` 能否从 wheel 导入。
+
 ## [1.7.9] - 2026-11-30
 
 ### Added

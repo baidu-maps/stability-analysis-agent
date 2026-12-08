@@ -206,8 +206,10 @@ examples/crash_cases/**/mk/Makefile
 examples/crash_cases/**/mk/cmake_install.cmake
 examples/crash_cases/**/mk/*_crash_test
 
-# output/ — unified build artifacts (PyPI + CLI binary/release), not tracked
-output/
+# /output/ — repo-root build artifacts (PyPI + CLI binary/release), not tracked.
+# The leading slash is required. A bare `output/` also matches the package
+# directory core/output/, and hatchling then omits that package from the wheel.
+/output/
 
 # knowledge/runtime/ — 运行期知识产物（候选池/记忆/台账），不跟踪
 knowledge/runtime/

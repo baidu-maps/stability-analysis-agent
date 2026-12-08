@@ -12,6 +12,9 @@ This document records the repository's PyPI release entry points, package URLs, 
 - `scripts/pypi_release/build_python_dist.sh`
   - Builds wheel/sdist into `output/pypi_dist/`
   - Runs `twine check` on generated artifacts
+  - Unpacks the wheel away from the source tree and checks:
+    - `python -c "from core.output.stage_artifacts import save_analyze_round_artifact"`
+    - `python -c "import core.reasoning.analyze_pipeline"`
 - `scripts/pypi_release/publish_pypi.sh`
   - Supports `--test` (TestPyPI) and `--prod` (PyPI)
   - Reuses `build_python_dist.sh` before upload
