@@ -1,6 +1,6 @@
 import unittest
 
-from services.memory_feedback import record_verified_feedback
+from core.memory.memory_feedback import record_verified_feedback
 
 
 class MemoryAdmissionTests(unittest.TestCase):

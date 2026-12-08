@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.patch_static_check import run_patch_static_check
-from services.repair_actions import RepairActionDeps
-from services.repair_pipeline import _run_patch_static_gate
+from core.evaluation.patch_static_check import run_patch_static_check
+from core.actions.repair_actions import RepairActionDeps
+from core.services.repair_pipeline import _run_patch_static_gate
 
 UTILS_H = """#import <Foundation/Foundation.h>
 

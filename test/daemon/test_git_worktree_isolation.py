@@ -15,16 +15,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from services.git_worktree_manager import (
+from core.services.git_worktree_manager import (
     IsolatedCodeWorkspace,
     RepositoryWorktree,
     WorktreeIsolationError,
+    adopt_prepared_checkout,
     collect_workspace_diff,
     prepare_isolated_workspace,
     write_workspace_artifacts,
 )
 from daemon import server
-from protocol.models import RunRequest
+from core.protocol.models import RunRequest
 
 
 def _git(repository: Path, *args: str) -> str:
@@ -250,6 +251,26 @@ class GitWorktreeIsolationTests(unittest.TestCase):
             self.assertIn("main.cpp", changed)
             self.assertIn("extra.cpp", changed)
             self.assertNotIn("engine-com", changed)
+
+    def test_preexisting_dirty_file_is_not_this_run_change(self) -> None:
+        """开跑前就脏、且这次没再改的文件，不计入补丁差异。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repository = self._make_repository(root)
+            old_file = repository / "src" / "main.cpp"
+            old_file.write_text("int value() { return 2; }\n", encoding="utf-8")
+            workspace = adopt_prepared_checkout("run-dirty", [str(repository)])
+            new_file = repository / "src" / "extra.cpp"
+            new_file.write_text("int extra() { return 1; }\n", encoding="utf-8")
+            old_file.write_text("int value() { return 3; }\n", encoding="utf-8")
+            changed = "\n".join(collect_workspace_diff(workspace)["changed_files"])
+            self.assertIn("extra.cpp", changed)
+            self.assertIn("main.cpp", changed)
+
+            old_file.write_text("int value() { return 2; }\n", encoding="utf-8")
+            changed = "\n".join(collect_workspace_diff(workspace)["changed_files"])
+            self.assertIn("extra.cpp", changed)
+            self.assertNotIn("main.cpp", changed)
 
     def test_non_git_directory_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

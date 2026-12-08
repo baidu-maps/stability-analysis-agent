@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import unittest
 
-from tool_system.runtime import RunTrace
-from services.tool_invoke import invoke_tool, snippet_extractor_executor
+from core.orchestration.runtime import RunTrace
+from core.actions.tool_invoke import invoke_tool, snippet_extractor_executor
 
 
 class TestToolInvoke(unittest.TestCase):

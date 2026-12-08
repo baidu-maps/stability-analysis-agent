@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.safety_verification import (
+from core.evaluation.safety_verification import (
     SafetyContext,
     SafetyVerificationRunner,
     verify_sync_integrity,

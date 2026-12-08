@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from services.evidence_ingest import ingest_diagnosis, normalize_diagnosis_for_evaluation
-from services.evidence_store import EvidenceStore
-from services.run_snapshot import HarnessRunSnapshot
+from core.context.evidence_ingest import ingest_diagnosis, normalize_diagnosis_for_evaluation
+from core.context.evidence_store import EvidenceStore
+from core.memory.run_snapshot import HarnessRunSnapshot
 
 
 class EvidenceIngestTests(unittest.TestCase):

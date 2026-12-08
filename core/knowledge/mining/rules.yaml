@@ -1,0 +1,63 @@
+# 挖矿筛选规则（mine.py 默认读取本文件，可用 --rules 指定其它文件）
+#
+# 判定顺序：exclude（任一命中即排除）→ require（全部满足）→ include（任一命中即入选）。
+# 可用规则类型：
+#   message_keywords   提交信息包含任一关键词（不区分大小写）
+#   message_regex      提交信息匹配任一正则
+#   path_globs         任一改动文件匹配 glob
+#   only_paths         全部改动文件都匹配 glob（用于排除只改测试/文档的提交）
+#   source_suffixes    至少改动一个指定后缀的文件
+#   max_source_files   改动源码文件数不超过上限
+#   diff_patterns      新增代码行匹配任一正则（需要读 diff，较慢）
+# 新增规则类型：写一个 Python 文件用 register_rule 注册，运行时加 --rules-plugin 该文件。
+
+exclude:
+  message_regex:
+    - '^\s*Revert\b'
+    - '添加.{0,8}日志'
+    - '完善.{0,8}日志'
+    - '加日志'
+    - '辅助调查'
+  only_paths:
+    - '**/test/**'
+    - '**/tests/**'
+    - '*.md'
+    - '**/*.md'
+
+require:
+  source_suffixes: ['.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.m', '.mm']
+  max_source_files: 20
+
+include:
+  message_keywords:
+    - 崩溃
+    - crash
+    - 闪退
+    - 异常退出
+    - 竞态
+    - 死锁
+    - 野指针
+    - 空指针
+    - 越界
+    - 踩内存
+    - 内存泄漏
+    - 泄漏
+    - use after free
+    - uaf
+    - double free
+    - race
+    - deadlock
+    - nullptr
+    - null pointer
+    - overflow
+    - SIGSEGV
+    - SIGABRT
+    - SIGILL
+    - SIGBUS
+    - ANR
+  # 按 diff 特征补召回提交信息不规范的修复。召回会明显变多（含非崩溃的加锁、判空），按需打开：
+  # diff_patterns:
+  #   - '^\s*std::(lock_guard|unique_lock|scoped_lock)<'
+  #   - '^\s*std::atomic<'
+  #   - '^\s*if\s*\(\s*!\s*\w+\s*\)\s*return'
+  #   - '^\s*if\s*\(\s*\w+\s*==\s*(nullptr|NULL)\s*\)\s*return'

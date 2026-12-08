@@ -1,27 +1,14 @@
-from .version import PROTOCOL_VERSION
-from .models import (
-    RunStatus,
-    EngineType,
-    OutputFormat,
-    RunEvent,
-    RunRequest,
-    RunResult,
-    ToolCall,
-    AgentEvent,
-    normalize_run_code_roots,
-    run_request_from_dict,
-)
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Compatibility shim: protocol.__init__ -> core.protocol.__init__ (P2 core/adapters migration)."""
 
-__all__ = [
-    "PROTOCOL_VERSION",
-    "RunStatus",
-    "EngineType",
-    "OutputFormat",
-    "RunEvent",
-    "RunRequest",
-    "RunResult",
-    "ToolCall",
-    "AgentEvent",
-    "normalize_run_code_roots",
-    "run_request_from_dict",
-]
+from __future__ import annotations
+
+from core.protocol.__init__ import *  # noqa: F401,F403
+
+_impl = __import__("core.protocol.__init__", fromlist=["_"])
+
+
+def __getattr__(name):
+    """Forward any attribute (including underscore names) to the real module."""
+    return getattr(_impl, name)

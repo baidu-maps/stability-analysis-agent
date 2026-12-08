@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from services.repo_search import (
+from core.context.repo_search import (
     merge_repo_search_context,
     normalize_code_roots,
     path_under_code_roots,

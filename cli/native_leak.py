@@ -146,7 +146,7 @@ def handle_native_leak_command(argv: Optional[List[str]] = None) -> int:
             min_callchain_percentage=max(0.0, args.min_callchain_percentage),
         )
         if args.code_roots:
-            from services.tool_invoke import invoke_tool
+            from core.actions.tool_invoke import invoke_tool
 
             code_search = []
             for query in collect_source_search_queries(result):

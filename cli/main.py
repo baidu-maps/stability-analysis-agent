@@ -67,7 +67,7 @@ warnings.filterwarnings(
 )
 warnings.filterwarnings("ignore", category=FutureWarning, module="tree_sitter")
 
-from services.code_fixer import CodeFixer
+from core.services.code_fixer import CodeFixer
 from cli.phase_spinner import PhaseSpinner
 from cli.upgrade import run_upgrade_check_interactive
 from cli.report_paths import (
@@ -88,7 +88,7 @@ from tools._prompt_context_filter import (
 from tools.parse_crash_errors import parse_result_skip_pipeline_message
 from tools.resolve_stack_errors import resolved_stack_skip_pipeline_message
 
-from tool_system import (  # type: ignore
+from core.orchestration import (  # type: ignore
     ToolAndWorkflowRegistry,
     SystemConfig,
     LLMConfig,
@@ -99,9 +99,9 @@ from tool_system import (  # type: ignore
     LLMAdapterFactory,
     register_all_tools_and_workflows,
 )
-from skill_system.cli import handle_skill_command
-from skill_system.manager import SkillManager
-from skill_system.templates import available_skill_presets
+from core.skill_system.cli import handle_skill_command
+from core.skill_system.manager import SkillManager
+from core.skill_system.templates import available_skill_presets
 
 DEFAULT_MAX_SIBLING_MEMBER_FUNCTIONS = 0
 
@@ -124,7 +124,7 @@ def _ensure_rag_runtime_loaded() -> None:
         return
     _rag_runtime_resolved = True
     try:
-        from rag.runtime import get_ai_stability_analyzer_class, rag_load_error, RAG_INSTALL_HINT
+        from core.rag.runtime import get_ai_stability_analyzer_class, rag_load_error, RAG_INSTALL_HINT
 
         _RagAnalyzer = get_ai_stability_analyzer_class()
         if _RagAnalyzer is None:
@@ -138,7 +138,7 @@ def _ensure_rag_runtime_loaded() -> None:
             RAG_RUNTIME_AVAILABLE = False
             return
 
-        from rag.init_vector_db_data import (
+        from core.rag.init_vector_db_data import (
             init_rules as _init_vector_rules,
             init_patterns as _init_vector_patterns,
             init_evidence as _init_vector_evidence,
@@ -154,7 +154,7 @@ def _ensure_rag_runtime_loaded() -> None:
         init_vector_guidance_blocks = _init_vector_guidance_blocks
         RAG_RUNTIME_AVAILABLE = True
     except Exception as exc:
-        from rag.runtime import RAG_INSTALL_HINT
+        from core.rag.runtime import RAG_INSTALL_HINT
 
         print(
             f"WARNING: 向量数据库模块加载失败（{exc}）。"
@@ -212,6 +212,61 @@ def _normalize_code_roots(raw_roots: Optional[List[str]]) -> List[str]:
             seen.add(ar)
             out.append(ar)
     return out
+
+
+def _agent_cache_root() -> Path:
+    """Agent 自己创建的检出和隔离改码目录。"""
+    return Path.home() / ".cache" / "stability-analysis-agent"
+
+
+def _resolved_policy_root(raw: Any) -> Optional[str]:
+    text = str(raw or "").strip()
+    if not text or text in {"-", "skip"}:
+        return None
+    try:
+        return str(Path(text).expanduser().resolve())
+    except (OSError, ValueError):
+        return None
+
+
+def _ensure_run_policy_roots(
+    config: Any,
+    *,
+    code_roots: Optional[List[str]] = None,
+    library_dir: Optional[str] = None,
+    crash_log_path: Optional[str] = None,
+    report_dir: Optional[Path] = None,
+    extra_paths: Optional[List[str]] = None,
+) -> None:
+    """把本次运行会读到的目录写进执行器沙箱。
+
+    ``--config`` 已经声明 ``policy.allowed_roots`` 时不覆盖。工具网关只读
+    ``SystemConfig.metadata["policy"]``，不会去读模型配置文件。
+    """
+    metadata = config.metadata if isinstance(getattr(config, "metadata", None), dict) else {}
+    config.metadata = metadata
+    policy = metadata.get("policy")
+    if not isinstance(policy, dict):
+        policy = {}
+        metadata["policy"] = policy
+    existing = policy.get("allowed_roots")
+    if isinstance(existing, list) and any(str(item).strip() for item in existing):
+        return
+    candidates: List[Any] = list(code_roots or [])
+    candidates.append(library_dir)
+    log_path = _resolved_policy_root(crash_log_path)
+    if log_path is not None:
+        candidates.append(str(Path(log_path).parent))
+    if report_dir is not None:
+        candidates.append(report_dir)
+    candidates.append(_agent_cache_root())
+    candidates.extend(extra_paths or [])
+    ordered: List[str] = []
+    for raw in candidates:
+        resolved = _resolved_policy_root(raw)
+        if resolved and resolved not in ordered:
+            ordered.append(resolved)
+    policy["allowed_roots"] = ordered
 
 
 def _resolve_crash_input_mode(args: argparse.Namespace) -> Tuple[str, Optional[str], Optional[str], Optional[List[str]]]:
@@ -366,6 +421,10 @@ def _effective_uaf_nullptr_guard_policy() -> str:
 
 def _prepare_analysis_acceleration(problem: Dict[str, Any], code_roots: List[str], scope: str) -> None:
     """预热文件名索引与 ctags 函数索引，供 code_content_provider 加速找源/定位函数。"""
+    from core.intelligence.config import apply_fast_analysis_policy
+    apply_fast_analysis_policy(problem)
+    if problem.get("intel_profile") == "fast":
+        return
     if os.environ.get("STABILITY_AGENT_DISABLE_CODE_ACCELERATION", "").strip().lower() in {
         "1",
         "true",
@@ -375,14 +434,14 @@ def _prepare_analysis_acceleration(problem: Dict[str, Any], code_roots: List[str
     if not code_roots or scope not in {"full", "gen_prompt_only"}:
         return
     try:
-        from services.code_index_service import get_code_index_for_roots
+        from core.services.code_index_service import get_code_index_for_roots
 
         index = get_code_index_for_roots(code_roots)
         problem["_code_index_service"] = index
         index.wait_ready(timeout=2.0)
         # 仅在显式启用 ctags 索引时预热
         if problem.get("use_ctags_index", True):
-            from services.ctags_function_index import warm_ctags_index_for_roots
+            from core.services.ctags_function_index import warm_ctags_index_for_roots
             warm_ctags_index_for_roots(code_roots)
     except Exception as exc:
         print(f"警告: 分析加速索引初始化失败（将回退慢路径）: {exc}", file=sys.stderr)
@@ -404,12 +463,12 @@ def _build_llm_config_from_agent_config(
     Default mode is fixed (active_provider only). When return_router_state=True,
     returns (LLMConfig|None, LLMRouterState).
     """
-    from tool_system.llm.llm_router import (
+    from core.orchestration.llm.llm_router import (
         build_llm_config_for_endpoint,
         resolve_for_run,
         resolve_mode_from_config,
     )
-    from tool_system.llm.routing_policy import RoutingContext
+    from core.orchestration.llm.routing_policy import RoutingContext
 
     cfg = agent_cfg if agent_cfg is not None else _load_agent_config_file()
     llm_cfg = cfg.get("llm_config", {}) if isinstance(cfg, dict) else {}
@@ -2424,7 +2483,7 @@ def _llm_provider_inventory() -> List[Dict[str, Any]]:
     defaults = defaults if isinstance(defaults, dict) else {}
     active = str(llm_cfg.get("active_provider") or "").strip()
     try:
-        from tool_system.llm.endpoint_pool import discover_candidates
+        from core.orchestration.llm.endpoint_pool import discover_candidates
         usable = {ep.provider_key for ep in discover_candidates(llm_cfg)}
     except Exception:
         usable = set()
@@ -2573,7 +2632,7 @@ def _connectivity_request_format(engine: str, provider_key: Optional[str] = None
 
 
 def _connectivity_transport_label(request_format: str) -> str:
-    from tool_system.llm.http_ssl import uses_urllib_transport
+    from core.orchestration.llm.http_ssl import uses_urllib_transport
 
     return "urllib + certifi" if uses_urllib_transport(request_format) else "OpenAI SDK / httpx"
 
@@ -2584,7 +2643,7 @@ def _print_connectivity_ssl_precheck_failure(
     elapsed: float,
     request_format: str,
 ) -> None:
-    from tool_system.llm.http_ssl import classify_connectivity_failure, python_ssl_diagnostics
+    from core.orchestration.llm.http_ssl import classify_connectivity_failure, python_ssl_diagnostics
 
     info = classify_connectivity_failure(exc)
     transport = _connectivity_transport_label(request_format)
@@ -2609,7 +2668,7 @@ def _print_connectivity_probe_failure(
     request_format: str,
 ) -> bool:
     """打印联通性探测失败信息。返回是否已在交互模式展示「查看详细错误」。"""
-    from tool_system.llm.http_ssl import classify_connectivity_failure
+    from core.orchestration.llm.http_ssl import classify_connectivity_failure
 
     info = classify_connectivity_failure(exc)
     transport = _connectivity_transport_label(request_format)
@@ -2656,7 +2715,7 @@ def _check_llm_connectivity(provider_key: Optional[str] = None, *, probe_all: bo
         else:
             return
 
-    from tool_system.llm.http_ssl import is_ssl_certificate_error, precheck_https_ssl_environment, uses_urllib_transport
+    from core.orchestration.llm.http_ssl import is_ssl_certificate_error, precheck_https_ssl_environment, uses_urllib_transport
 
     engine = _connectivity_engine_from_session()
     request_format = _connectivity_request_format(engine, provider_key)
@@ -2705,8 +2764,8 @@ def _check_llm_connectivity(provider_key: Optional[str] = None, *, probe_all: bo
             print(f"- 响应片段: {content}")
         # “检测全部”显式刷新所有候选的健康状态，供 auto 模式使用。
         try:
-            from tool_system.llm.endpoint_pool import discover_candidates, probe_candidates
-            from tool_system.llm.llm_router import resolve_mode_from_config
+            from core.orchestration.llm.endpoint_pool import discover_candidates, probe_candidates
+            from core.orchestration.llm.llm_router import resolve_mode_from_config
 
             user_cfg = _load_agent_config_file()
             llm_cfg = user_cfg.get("llm_config", {}) if isinstance(user_cfg, dict) else {}
@@ -3339,7 +3398,7 @@ def _load_disabled_skill_names() -> set:
 def _register_installed_skills(registry: ToolAndWorkflowRegistry) -> None:
     """将已安装且未禁用的 skill 导出注册到 tool_system（与 Web UI 偏好一致）。"""
     try:
-        from skill_system.manager import SkillManager
+        from core.skill_system.manager import SkillManager
 
         disabled = _load_disabled_skill_names()
         manager = SkillManager()
@@ -3613,19 +3672,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-llm-calls",
         type=int,
-        default=8,
-        help="单次运行 LLM 调用硬上限（0=不限；未指定时可用 max-agent-rounds 映射默认值）。",
+        default=None,
+        help="单次运行 LLM 调用硬上限（fast 自动改码默认 5，否则 fast 默认 4；0=不限）。",
     )
     p.add_argument(
         "--max-tool-calls",
         type=int,
-        default=32,
+        default=None,
         help="单次运行工具调用硬上限（0=不限）。",
     )
     p.add_argument(
         "--max-runtime-seconds",
         type=float,
-        default=3600.0,
+        default=None,
         help="单次运行总时长硬上限（秒，0=不限）。",
     )
     p.add_argument(
@@ -3649,6 +3708,16 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=12,
         help="context_loop 每轮最多处理的补充上下文请求数（默认 12，硬上限 16）。",
+    )
+    p.add_argument(
+        "--summarize-history",
+        action="store_true",
+        help="上一轮分析过长时用 LLM 压缩后再带入下一轮（额外一次调用，不计入轮次预算）。",
+    )
+    p.add_argument(
+        "--function-calling",
+        action="store_true",
+        help="使用模型原生 function calling 请求只读源码（OpenAI 兼容）；默认用 JSON context_requests。",
     )
     p.add_argument(
         "--backup-original-sources",
@@ -3787,6 +3856,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--intel-profile",
+        dest="intel_profile",
+        choices=("fast", "balanced", "precise"),
+        default=None,
+        help=(
+            "代码定位/理解档位：fast=有预算的局部检索，关闭索引预热/ctags/lifecycle；balanced=ctags+索引（默认）；"
+            "precise=自动导库+clang 调用边+LSP+语义（较慢）。fast 源码阶段最多 60 秒，非端到端时限。"
+        ),
+    )
+    p.add_argument(
         "--include-memory-in-05",
         dest="include_memory_in_05",
         action=argparse.BooleanOptionalAction,
@@ -3837,12 +3916,12 @@ def _maybe_commit_vector_db_after_fix(
     if bool(getattr(args, "no_save_to_vector_db", False)):
         return
 
-    from rag.case_writer import (
+    from core.rag.case_writer import (
         build_case_record_from_report,
         commit_from_report_dir,
         write_commit_audit,
     )
-    from rag.runtime import rag_stack_available, RAG_INSTALL_HINT
+    from core.rag.runtime import rag_stack_available, RAG_INSTALL_HINT
 
     preview = build_case_record_from_report(report_dir)
     if preview is None:
@@ -4125,7 +4204,7 @@ def _file_fingerprint(path_value: str) -> Dict[str, Any]:
 
 
 def _llm_request_snapshot(args: argparse.Namespace, scope: str) -> Dict[str, Any]:
-    from tool_system.llm.llm_router import resolve_mode_from_config
+    from core.orchestration.llm.llm_router import resolve_mode_from_config
 
     config_source: Optional[str] = None
     llm_config: Optional[LLMConfig] = None
@@ -4148,10 +4227,10 @@ def _llm_request_snapshot(args: argparse.Namespace, scope: str) -> Dict[str, Any
         )
         provider_key = _active_llm_provider_key(agent_cfg=agent_cfg)
         # Snapshot uses fixed/active for display when mode=fixed; for auto use resolved endpoint
-        from tool_system.llm.routing_policy import RoutingContext
+        from core.orchestration.llm.routing_policy import RoutingContext
 
         prompt_mode = str(getattr(args, "prompt_mode", "fix") or "fix")
-        from services.context_engine import resolve_agent_loop as _resolve_agent_loop
+        from core.context.context_engine import resolve_agent_loop as _resolve_agent_loop
 
         route_ctx = RoutingContext(
             prompt_mode=prompt_mode,
@@ -4289,6 +4368,7 @@ def _artifact_manifest(report_dir: Path, *, scope: str) -> Dict[str, Any]:
         "04e_log_timeline.json",
         "04b2_code_location_trace.json",
         "04b_code_location_trace.json",  # 旧名兼容
+        "final_report.json",
     ):
         if rel in manifest and isinstance(manifest[rel], dict):
             manifest[rel]["optional"] = True
@@ -4548,7 +4628,7 @@ def _llm_summary_from_result(
     if isinstance(req_llm, dict):
         mode = req_llm.get("mode")
     if scope != "full":
-        from tool_system.llm.llm_router import skipped_summary
+        from core.orchestration.llm.llm_router import skipped_summary
 
         return skipped_summary(scope=scope, mode=str(mode or "fixed"))
     # full but no routing metadata
@@ -4732,6 +4812,14 @@ def _write_cli_report(
         context_session = result.get("context_session")
         if isinstance(context_session, dict):
             _write_json(report_dir / "context_session.json", context_session)
+            # 指标旁路：供离线评测与闭源采纳率聚合，不进入提示词。
+            from core.evaluation.agent_metrics import collect as collect_agent_metrics
+
+            _write_json(report_dir / "07_agent_metrics.json", {
+                "report_id": report_dir.name,
+                "revision": result.get("workspace_revision") or result.get("revision") or "",
+                **collect_agent_metrics(session=context_session),
+            })
         if isinstance(agent_rounds, list) and agent_rounds:
             rounds_summary = []
             for idx, round_payload in enumerate(agent_rounds):
@@ -4756,7 +4844,7 @@ def _write_cli_report(
                 if isinstance(pre_round_add_res, dict):
                     _write_json(round_dir / "05b_pre_round_add_res.json", pre_round_add_res)
                 if context_requests or resolved_context:
-                    from services.context_request_contract import (
+                    from core.context.context_request_contract import (
                         CONTEXT_REQUEST_RETURN_FORM_LABELS,
                         CONTEXT_REQUEST_RETURN_FORMS,
                     )
@@ -4843,7 +4931,7 @@ def _write_cli_report(
             "parse_stack_only",
         }:
             try:
-                from services.external_agent_evaluation import build_external_agent_evaluation
+                from core.evaluation.external_agent_evaluation import build_external_agent_evaluation
 
                 evaluation_artifacts = build_external_agent_evaluation(
                     report_dir, request=request_record, result=result,
@@ -4854,7 +4942,7 @@ def _write_cli_report(
                 logger.warning("failed to write external agent evaluation task: %s", exc)
         if write_readme_output:
             if scope == "parse_stack_only":
-                from services.stack_resolve_report import build_parse_stack_only_markdown
+                from core.output.stack_resolve_report import build_parse_stack_only_markdown
 
                 parse_payload = result.get("parse_result") if isinstance(result.get("parse_result"), dict) else {}
                 crash_info = (
@@ -4873,6 +4961,16 @@ def _write_cli_report(
                 )
             else:
                 final_output_text = analysis_text if analysis_text is not None else rendered_output
+                if analysis_text is not None:
+                    from core.output.report import RunReport, render_markdown, write_report
+
+                    run_report = RunReport.from_result(
+                        {**result, "analysis": analysis_text},
+                        run_id=_run_id_from_request(request_record) if isinstance(request_record, dict) else "",
+                        applied_fix=applied_fix_result,
+                    )
+                    write_report(report_dir, run_report)
+                    final_output_text = render_markdown(run_report)
             (report_dir / "final_output.md").write_text(str(final_output_text), encoding="utf-8")
         if isinstance(request_record, dict):
             started_at = str(
@@ -4899,9 +4997,9 @@ def _write_cli_report(
             except Exception as exc:
                 logger.warning("failed to write report manifest: %s", exc)
         try:
-            from services.crash_replay_cache import remember_crash_replay
+            from core.memory.store import EpisodicMemory
 
-            remember_crash_replay(report_dir, request_record or {}, applied_fix_result)
+            EpisodicMemory.remember_replay(report_dir, request_record or {}, applied_fix_result)
         except Exception as exc:
             logger.warning("failed to record crash replay cache: %s", exc)
         return report_dir
@@ -4910,16 +5008,37 @@ def _write_cli_report(
         return None
 
 
+def _reportable_analysis_result(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Remove live LLM handles after repair, before JSON output and reports.
+
+    Never stringify these objects: router state can contain provider settings.
+    Public routing/usage metadata is recorded separately as plain data.
+    """
+    return {key: value for key, value in result.items()
+            if key not in {"_llm_response", "_llm_router_state", "_analyze_prepare"}}
+
+
 def _apply_runtime_budget_to_config(config: SystemConfig, args: argparse.Namespace) -> None:
     meta = dict(config.metadata) if isinstance(config.metadata, dict) else {}
     budget = dict(meta.get("runtime_budget") or {}) if isinstance(meta.get("runtime_budget"), dict) else {}
+    fast = getattr(args, "intel_profile", None) == "fast"
+    if fast:
+        from core.reasoning.fast_apply_policy import DEFAULT_FAST_APPLY_CALLS
+
+        budget.setdefault("max_llm_calls", DEFAULT_FAST_APPLY_CALLS if getattr(args, "apply_ai_fixes", False) else 4)
+        budget.setdefault("max_total_seconds", 360.0)
+        if hasattr(args, "max_tool_calls"):
+            budget.setdefault("max_tool_calls", 32)
     for key, arg_name, cast in (
         ("max_llm_calls", "max_llm_calls", int),
         ("max_tool_calls", "max_tool_calls", int),
         ("max_total_seconds", "max_runtime_seconds", float),
     ):
-        raw = getattr(args, arg_name, 0) or 0
-        if raw:
+        raw = getattr(args, arg_name, None)
+        if raw is None and not fast and hasattr(args, arg_name):
+            # Keep the effective non-fast parser defaults unchanged.
+            raw = {"max_llm_calls": 8, "max_total_seconds": 3600.0, "max_tool_calls": 32}[key]
+        if raw or (fast and raw == 0):
             budget[key] = cast(raw)
     if budget:
         meta["runtime_budget"] = budget
@@ -4939,7 +5058,7 @@ def _build_run_request_record(
     crash_log_source_norm = str(crash_log_source or "").strip().lower() or "file"
     crash_log_value_norm = str(crash_log_value or "").strip()
     prompt_mode = str(getattr(args, "prompt_mode", "fix") or "fix")
-    from services.context_engine import resolve_agent_loop, resolve_max_agent_rounds
+    from core.context.context_engine import resolve_agent_loop, resolve_max_agent_rounds
 
     explicit_agent_loop = str(getattr(args, "agent_loop", None) or "").strip() or None
     _loop_problem = {"scope": scope, "prompt_mode": prompt_mode}
@@ -4949,21 +5068,13 @@ def _build_run_request_record(
         "scope": scope,
         "prompt_mode": prompt_mode,
         "max_agent_rounds": configured_rounds,
+        "intel_profile": getattr(args, "intel_profile", None),
     })
     max_context_requests = max(
         1,
         min(int(getattr(args, "max_context_requests_per_round", 8) or 8), 16),
     )
-    code_context_timeout = (
-        float(args.code_context_timeout_sec)
-        if getattr(args, "code_context_timeout_sec", None) is not None
-        else _effective_code_context_timeout_sec()
-    )
-    find_source_timeout = (
-        float(args.find_source_timeout_sec)
-        if getattr(args, "find_source_timeout_sec", None) is not None
-        else _effective_find_source_timeout_sec()
-    )
+    from core.intelligence.config import apply_fast_analysis_policy
     llm_snapshot = _llm_request_snapshot(args, scope)
     plugin_modules = list(getattr(args, "plugin_modules", []) or [])
     for module in os.environ.get("STABILITY_AGENT_PLUGIN_MODULES", "").split(","):
@@ -5082,14 +5193,13 @@ def _build_run_request_record(
             getattr(args, "min_key_read_related_functions", 2) or 0
         ),
         "use_ctags_index": bool(getattr(args, "use_ctags_index", True)),
+        "intel_profile": getattr(args, "intel_profile", None),
         "include_memory_in_05": bool(getattr(args, "include_memory_in_05", False)),
         "external_agent_evaluation": bool(
             getattr(args, "external_agent_evaluation", False)
         ),
         "native_leak_dir": str(getattr(args, "native_leak_dir", None) or ""),
         "native_leak_trace_db": str(getattr(args, "native_leak_trace_db", None) or ""),
-        "code_context_timeout_sec": code_context_timeout,
-        "find_source_timeout_sec": find_source_timeout,
         "max_symbol_only_rescues": (
             getattr(args, "max_symbol_only_rescues", None)
             if isinstance(getattr(args, "max_symbol_only_rescues", None), (int, float))
@@ -5105,9 +5215,12 @@ def _build_run_request_record(
         "output_file": getattr(args, "output_file", None),
         "print_full_report": bool(getattr(args, "print_full_report", False)),
     }
+    # Persist the same limits used by the provider, including explicit zeroes.
+    _apply_analysis_timeouts_to_problem(effective_parameters, args)
+    apply_fast_analysis_policy(effective_parameters)
     source_revision = worktree_revision = None
     try:
-        from services.git_worktree_manager import revision_for_code_roots
+        from core.services.git_worktree_manager import revision_for_code_roots
 
         source_revision = revision_for_code_roots(code_roots, include_diff=False)
         worktree_revision = revision_for_code_roots(code_roots, include_diff=True)
@@ -5312,6 +5425,9 @@ def _build_replay_argv_from_record(record: Dict[str, Any]) -> Tuple[List[str], L
     rule_confidence_threshold = record.get("rule_confidence_threshold")
     if rule_confidence_threshold is not None:
         argv += ["--rule-confidence-threshold", str(rule_confidence_threshold)]
+    intel_profile = record.get("intel_profile")
+    if intel_profile:
+        argv += ["--intel-profile", str(intel_profile)]
     if bool(record.get("use_ctags_index", True)):
         argv += ["--use-ctags-index"]
     else:
@@ -5368,7 +5484,7 @@ def _build_replay_argv_from_record(record: Dict[str, Any]) -> Tuple[List[str], L
         ("max_total_seconds", "max_runtime_seconds"),
     ):
         value = record.get(budget_key)
-        if value:
+        if value is not None:
             flag = {
                 "max_llm_calls": "--max-llm-calls",
                 "max_tool_calls": "--max-tool-calls",
@@ -5381,8 +5497,8 @@ def _build_replay_argv_from_record(record: Dict[str, Any]) -> Tuple[List[str], L
 def _load_replay_llm_adapter(record: Dict[str, Any]) -> Any:
     """Best-effort LLM adapter for offline analysis replay."""
     try:
-        from tool_system.llm.llm_adapter import LLMAdapterFactory
-        from tool_system.config import SystemConfig
+        from core.orchestration.llm.llm_adapter import LLMAdapterFactory
+        from core.orchestration.config import SystemConfig
 
         config_path = str(record.get("config") or "").strip()
         if config_path:
@@ -5392,7 +5508,7 @@ def _load_replay_llm_adapter(record: Dict[str, Any]) -> Any:
         agent_cfg = _load_agent_config_file()
         llm_cfg = agent_cfg.get("llm_config", {}) if isinstance(agent_cfg, dict) else {}
         if config.llm is None and isinstance(llm_cfg, dict) and llm_cfg:
-            from tool_system.llm.routing_policy import RoutingContext
+            from core.orchestration.llm.routing_policy import RoutingContext
 
             route_ctx = RoutingContext(prompt_mode=str(record.get("prompt_mode") or "fix"), apply_ai_fixes=True)
             built, _ = _build_llm_config_from_agent_config(
@@ -5448,7 +5564,7 @@ def _handle_replay_command(argv: List[str]) -> int:
         return 2
     selected_checkpoint = restored.get("resume_plan", {}).get("checkpoint")
     if isinstance(selected_checkpoint, dict):
-        from services.git_worktree_manager import (
+        from core.services.git_worktree_manager import (
             revision_for_code_roots,
             workspace_revision,
             workspace_source_revision,
@@ -5473,8 +5589,8 @@ def _handle_replay_command(argv: List[str]) -> int:
             return 2
 
     if args.from_stage == "verify":
-        from services.repair_pipeline import resume_verification_from_report
-        from tool_system.runtime import RunTrace
+        from core.services.repair_pipeline import resume_verification_from_report
+        from core.orchestration.runtime import RunTrace
 
         try:
             verification = _parse_verification_config_json(args.verification_config_json)
@@ -5519,7 +5635,7 @@ def _handle_replay_command(argv: List[str]) -> int:
         return 0
 
     if args.checkpoint_id:
-        from services.stage_artifacts import analyze_artifact_path
+        from core.output.stage_artifacts import analyze_artifact_path
 
         skip = restored.get("resume_plan", {}).get("skip_stages") or []
         artifact_path = analyze_artifact_path(report_dir)
@@ -6707,6 +6823,8 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
             1,
             min(int(getattr(args, "max_context_requests_per_round", 8) or 8), 16),
         ),
+        "summarize_history": bool(getattr(args, "summarize_history", False)),
+        "function_calling": bool(getattr(args, "function_calling", False)),
         "vector_db_path": args.vector_db_path,
         "vector_db_max_results": args.vector_db_max_results,
         "vector_db_readonly": not bool(getattr(args, "vector_db_record_usage", False)),
@@ -6756,11 +6874,12 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         "max_symbol_only_rescues": getattr(args, "max_symbol_only_rescues", None),
         "max_crash_caller_search_files": getattr(args, "max_crash_caller_search_files", None),
         "use_ctags_index": bool(getattr(args, "use_ctags_index", True)),
+        "intel_profile": getattr(args, "intel_profile", None),
         "include_memory_context_in_final_tip": bool(
             getattr(args, "include_memory_in_05", False)
         ),
     }
-    from services.context_engine import resolve_agent_loop as _resolve_agent_loop_for_problem
+    from core.context.context_engine import resolve_agent_loop as _resolve_agent_loop_for_problem
 
     _explicit_agent_loop = getattr(args, "agent_loop", None)
     problem["agent_loop"] = _resolve_agent_loop_for_problem(
@@ -6768,16 +6887,18 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         explicit=_explicit_agent_loop if _explicit_agent_loop in {"single", "context_loop"} else None,
     )
     if not int(problem.get("max_agent_rounds") or 0):
-        from services.context_engine import resolve_max_agent_rounds as _resolve_max_rounds
+        from core.context.context_engine import resolve_max_agent_rounds as _resolve_max_rounds
 
         problem["max_agent_rounds"] = _resolve_max_rounds(problem)
     _apply_analysis_timeouts_to_problem(problem, args)
+    from core.intelligence.config import apply_fast_analysis_policy
+    apply_fast_analysis_policy(problem)
     replay_hit = None
     if bool(getattr(args, "reuse_crash_cache", True)):
         try:
-            from services.crash_replay_cache import lookup_crash_replay
+            from core.memory.store import EpisodicMemory
 
-            replay_hit = lookup_crash_replay(request_record)
+            replay_hit = EpisodicMemory.find_replay(request_record)
         except Exception as replay_exc:
             logging.getLogger(__name__).debug("crash replay lookup failed: %s", replay_exc)
             replay_hit = None
@@ -6796,7 +6917,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
             if _replay_source:
                 _replay_notice = "%s，来源 %s" % (_replay_notice, _replay_source)
             print(_replay_notice, file=sys.stderr, flush=True)
-    from services.crash_replay_cache import settle_deferred_checkout
+    from core.memory.crash_replay_cache import settle_deferred_checkout
 
     settle_deferred_checkout(
         replay_hit if isinstance(replay_hit, dict) else None,
@@ -6842,7 +6963,21 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
             ],
         )
 
+    _ensure_run_policy_roots(
+        config,
+        code_roots=list(code_roots or []) + list(scan_roots or []),
+        library_dir=str(getattr(args, "library_dir", "") or ""),
+        crash_log_path=crash_log_value,
+        report_dir=report_dir,
+        extra_paths=[str(getattr(args, "vector_db_path", "") or "")]
+        + [str(item) for item in (getattr(args, "knowledge_pack_dir", []) or [])],
+    )
     _apply_runtime_budget_to_config(config, args)
+    if isinstance(request_record, dict):
+        run_limits = config.metadata.get("runtime_budget", {})
+        request_record["effective_parameters"].update({
+            k: run_limits[k] for k in ("max_llm_calls", "max_total_seconds", "max_tool_calls") if k in run_limits
+        })
 
     # 预分类路由：只读分类原文 → crash_analysis | anr_freeze_analysis
     force_anr = bool(getattr(args, "force_anr_analysis", False))
@@ -6873,7 +7008,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
     llm_router_state = None
     if call_llm:
         if config.llm is None:
-            from tool_system.llm.routing_policy import RoutingContext
+            from core.orchestration.llm.routing_policy import RoutingContext
 
             agent_cfg_for_llm = _load_agent_config_file()
             prompt_mode_for_route = str(problem.get("prompt_mode") or "fix")
@@ -6977,7 +7112,8 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         resume_plan=resume_plan if isinstance(resume_plan, dict) else None,
         restored_state=restored_state if isinstance(restored_state, dict) else None,
     )
-    execution_events = list(executor.last_execution_events)
+    run_context = getattr(executor, "current_run", None)
+    execution_events = list(getattr(run_context, "metadata", {}).get("execution_events") or [])
 
     # Persist routing summary into result metadata for 00_run_summary
     if isinstance(result, dict):
@@ -6988,7 +7124,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         if router_obj is not None and hasattr(router_obj, "to_summary_dict"):
             meta["llm_routing"] = router_obj.to_summary_dict()
         elif scope != "full":
-            from tool_system.llm.llm_router import skipped_summary, resolve_mode_from_config
+            from core.orchestration.llm.llm_router import skipped_summary, resolve_mode_from_config
 
             agent_cfg_skip = _load_agent_config_file()
             llm_cfg_skip = agent_cfg_skip.get("llm_config", {}) if isinstance(agent_cfg_skip, dict) else {}
@@ -7010,7 +7146,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
     apply_fix_duration_ms: Optional[int] = None
     verification_result: Optional[Dict[str, Any]] = None
 
-    from services.repair_pipeline import should_run_repair_pipeline
+    from core.services.repair_pipeline import should_run_repair_pipeline
 
     verification_config = problem.get("verification")
     if not isinstance(verification_config, dict):
@@ -7063,7 +7199,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
     if replay_level == "conclusion":
         replay_patch = str(replay.get("patch_text") or "").strip() if isinstance(replay, dict) else ""
         if bool(args.apply_ai_fixes) and replay_patch:
-            from services.crash_replay_cache import replay_cached_fix
+            from core.memory.crash_replay_cache import replay_cached_fix
 
             _replay_started = time.perf_counter()
             applied_fix_result = replay_cached_fix(
@@ -7166,6 +7302,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         metadata["runtime_state"] = runtime.state.to_dict()
         metadata["runtime_trace"] = runtime.trace.snapshot() if runtime.trace is not None else {}
 
+    result = _reportable_analysis_result(result)
     if args.output_format == "json":
         output = json.dumps(result, ensure_ascii=False, indent=2)
     elif args.output_format == "text":
@@ -7383,7 +7520,7 @@ def _execute_analysis_single(args: argparse.Namespace) -> int:
         and result.get("status") == "success"
         and str(getattr(args, "output_format", "markdown") or "markdown") == "markdown"
     ):
-        from services.stack_resolve_report import build_parse_stack_only_markdown
+        from core.output.stack_resolve_report import build_parse_stack_only_markdown
 
         parse_payload = result.get("parse_result") if isinstance(result.get("parse_result"), dict) else {}
         crash_info = (
@@ -7506,6 +7643,8 @@ def _interactive_state_to_argv(state: Dict[str, Any]) -> List[str]:
     scope = str(state.get("scope", "full")).strip() or "full"
     if scope != "full":
         argv.extend(["--scope", scope])
+    if state.get("intel_profile"):
+        argv.extend(["--intel-profile", str(state["intel_profile"])])
     return argv
 
 
@@ -7563,7 +7702,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             if state is None:
                 print("已退出交互模式。")
                 return 0
-            args = parser.parse_args(_interactive_state_to_argv(state))
+            if args.intel_profile:
+                state["intel_profile"] = args.intel_profile
+            # The fast wizard supplies the input, not a new budget. Parsing
+            # into the existing namespace retains explicit limits and apply mode.
+            args = parser.parse_args(_interactive_state_to_argv(state),
+                                     namespace=args if state.get("intel_profile") == "fast" else None)
             return execute_analysis(args)
 
         if interactive_requested and not _is_tty_interactive():

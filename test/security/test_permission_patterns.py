@@ -1,6 +1,6 @@
 import unittest
 
-from services.policy import PolicyEngine
+from core.actions.policy import PolicyEngine
 
 
 class PermissionPatternTests(unittest.TestCase):

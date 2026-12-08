@@ -131,6 +131,39 @@ _BLOCKING_PATTERNS = [
 ]
 
 
+def collect_prompt_threads(
+    resolved_stack: Optional[Dict[str, Any]],
+    parsed_data: Optional[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """合并符号化线程和解析线程。符号化里没有的后台栈仍然保留。"""
+    resolved: List[Dict[str, Any]] = []
+    parsed: List[Dict[str, Any]] = []
+    if isinstance(resolved_stack, dict):
+        raw_resolved = resolved_stack.get("resolved_threads") or []
+        if isinstance(raw_resolved, list):
+            resolved = [item for item in raw_resolved if isinstance(item, dict)]
+    if isinstance(parsed_data, dict):
+        raw_parsed = parsed_data.get("threads") or []
+        if isinstance(raw_parsed, list):
+            parsed = [item for item in raw_parsed if isinstance(item, dict)]
+    if not resolved:
+        return parsed
+    seen = {
+        item.get("thread_index")
+        for item in resolved
+        if item.get("thread_index") is not None
+    }
+    merged = list(resolved)
+    for item in parsed:
+        index = item.get("thread_index")
+        if index is not None and index in seen:
+            continue
+        if item.get("is_crash_thread") and any(row.get("is_crash_thread") for row in merged):
+            continue
+        merged.append(item)
+    return merged
+
+
 class StackHotspotAnalyzer:
     """对调用栈进行热点函数统计分析。"""
 
@@ -160,11 +193,7 @@ class StackHotspotAnalyzer:
         all_frames: List[Dict[str, Any]] = []
         thread_frames: Dict[str, List[Dict[str, Any]]] = {}
 
-        threads = []
-        if isinstance(resolved_stack, dict):
-            threads = resolved_stack.get("resolved_threads", [])
-        if not threads and isinstance(parsed_data, dict):
-            threads = parsed_data.get("threads", [])
+        threads = collect_prompt_threads(resolved_stack, parsed_data)
 
         for thread in threads:
             tid = str(thread.get("tid") or thread.get("name") or len(thread_frames))

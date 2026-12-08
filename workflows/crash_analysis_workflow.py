@@ -46,10 +46,11 @@ from tools.resolve_stack_errors import (
     pipeline_skip_metadata_resolve,
     resolved_stack_has_usable_resolution,
 )
-from services.code_locator import CodeLocatorService, LocatorConfig
-from services.context_engine import resolve_agent_loop
-from tool_system import BaseWorkflow, WorkflowDefinition, WorkflowContext, Priority, register_workflow
-from tool_system.registry import ToolAndWorkflowRegistry
+from core.services.code_locator import CodeLocatorService, LocatorConfig
+from core.context.context_engine import resolve_agent_loop
+from domain import runtime_owns_context_loop
+from core.orchestration import BaseWorkflow, WorkflowDefinition, WorkflowContext, Priority, register_workflow
+from core.orchestration.registry import ToolAndWorkflowRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +114,7 @@ def harmony_ark_napi_frames(parse_result: Any) -> List[Dict[str, Any]]:
 
 # 尝试导入现有的 prompts
 try:
-    from prompts.crash_analysis_prompt_templates import generate_crash_analysis_prompt
+    from core.prompts.crash_analysis_prompt_templates import generate_crash_analysis_prompt
     PROMPTS_AVAILABLE = True
 except ImportError as e:
     logger.warning(f"crash_analysis_prompt_templates not available: {e}")
@@ -198,7 +199,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         store = getattr(context, "evidence", None)
         if store is None:
             return
-        from services.evidence_ingest import ingest_pipeline_stages
+        from core.context.evidence_ingest import ingest_pipeline_stages
 
         ingest_pipeline_stages(store, **kwargs)
 
@@ -253,7 +254,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         memory_retrieval: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Gate B 未通过：证据不足以安全下结论，跳过 LLM/改码。"""
-        from services.conclusion_readiness import pipeline_skip_metadata_conclusion
+        from core.reasoning.conclusion_readiness import pipeline_skip_metadata_conclusion
 
         skip_meta = pipeline_skip_metadata_conclusion(readiness)
         if scope == "gen_prompt_only":
@@ -462,6 +463,11 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         if not crash_log:
             return {"error": "缺少 crash_log"}
 
+        # Default so every scope (including parse_log_only / parse_stack_only /
+        # gen_prompt_only) has ``apply_ai_fixes`` defined before it is tested in
+        # the later ``if apply_ai_fixes and scope == "full"`` branch.
+        apply_ai_fixes = bool(problem.get("apply_ai_fixes", True))
+
         if scope == "parse_log_only":
             total_steps = 1
         elif scope == "parse_stack_only":
@@ -471,7 +477,6 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             total_steps = 4
         else:
             # full: parse → symbolize → diagnosis → code → LLM；apply 由 CLI 作为最后一步展示
-            apply_ai_fixes = problem.get("apply_ai_fixes", True)
             total_steps = 6 if apply_ai_fixes else 5
 
         try:
@@ -711,6 +716,9 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     }
                 }
 
+            from core.intelligence.config import apply_fast_analysis_policy, FAST_SEED_SECONDS
+            apply_fast_analysis_policy(problem)
+            fast_intel = problem.get("intel_profile") == "fast"
             # Step 4b: 定位崩溃源码
             with PhaseSpinner("定位崩溃源码", step=4, total_steps=total_steps) as _ccp_spinner:
                 logger.info(f"[{self.definition.name}] Step 3: Extracting code context...")
@@ -734,10 +742,16 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                         "resolved_stack": json.dumps(resolved),
                         "code_roots": location_roots,
                     }
+                    # 首轮纳入同崩溃文件目录的兄弟成员函数（如 render 实现 .cpp/.h），
+                    # 让写端函数体/类声明在首轮即可见，减少"缺证据不改码"。可被 problem 覆盖。
+                    # fast 档由 apply_fast_analysis_policy 写入更小上限；未设置时 balanced 默认 24。
+                    ccp_input["max_sibling_member_functions"] = 24  # overridden by the policy below
                     if is_harmony_analysis(parse_result, resolved):
                         ark_napi_frames = harmony_ark_napi_frames(parse_result)
                         if ark_napi_frames:
                             ccp_input["ark_napi_frames"] = ark_napi_frames
+                    import time as _seed_time
+                    seed_deadline = _seed_time.monotonic() + (FAST_SEED_SECONDS if fast_intel else 60.0)
                     try:
                         callsite_seed = context.execute_tool(
                             "symbol_callsite_finder",
@@ -745,6 +759,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                                 "resolved_stack": json.dumps(resolved),
                                 "code_roots": location_roots,
                                 "max_results": 500,
+                                "timeout_sec": max(0.01, seed_deadline - _seed_time.monotonic()),
                             },
                         )
                         if isinstance(callsite_seed, dict):
@@ -760,53 +775,75 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     # 知识域种子：把命中文档 frontmatter symbols（自由函数/全局，如
                     # GetShaderValue、g_strShaderVert）的定义文件引入定位上下文，
                     # 弥补“被调函数不在崩溃帧”的缺口。失败不影响 04b。
-                    try:
-                        import subprocess as _sp
-                        from knowledge_plane.api import collect_seed_symbols as _css
-                        _kp_dirs = (
-                            problem.get("knowledge_pack_dirs")
-                            if isinstance(problem, dict) else None
-                        )
-                        _seed_syms = _css(json.dumps(resolved), _kp_dirs)
-                        _seed_files = []
-                        for _sym in _seed_syms:
-                            _tok = str(_sym).split("::")[-1].strip()
-                            if len(_tok) < 3:
-                                continue
-                            for _root in location_roots:
-                                try:
-                                    _res = _sp.run(
-                                        ["grep", "-rlI",
-                                         "--include=*.cpp", "--include=*.cc",
-                                         "--include=*.cxx", "--include=*.h",
-                                         "--include=*.hpp", "-e", _tok, str(_root)],
-                                        capture_output=True, text=True,
-                                        timeout=20, check=False,
-                                    )
-                                except Exception:
+                    # fast 档跳过：全库 grep/rg 会挤占 seed 预算，且与「锚点局部」策略冲突。
+                    if not problem.get("skip_knowledge_seed"):
+                        try:
+                            import shutil as _shutil
+                            import subprocess as _sp
+                            from core.knowledge_plane.api import collect_seed_symbols as _css
+                            _kp_dirs = (
+                                problem.get("knowledge_pack_dirs")
+                                if isinstance(problem, dict) else None
+                            )
+                            _seed_syms = _css(json.dumps(resolved), _kp_dirs)
+                            _seed_files = []
+                            _use_rg = bool(_shutil.which("rg"))
+                            for _sym in _seed_syms:
+                                if _seed_time.monotonic() >= seed_deadline:
+                                    break
+                                _tok = str(_sym).split("::")[-1].strip()
+                                if len(_tok) < 3:
                                     continue
-                                for _f in (_res.stdout or "").splitlines():
-                                    _f = _f.strip()
-                                    if _f and _f not in _seed_files:
-                                        _seed_files.append(_f)
+                                for _root in location_roots:
+                                    _seed_remaining = seed_deadline - _seed_time.monotonic()
+                                    if _seed_remaining <= 0:
+                                        break
+                                    try:
+                                        if _use_rg:
+                                            _cmd = [
+                                                "rg", "-l", "--no-messages", "-F", "-e", _tok,
+                                                "-g", "*.cpp", "-g", "*.cc", "-g", "*.cxx",
+                                                "-g", "*.h", "-g", "*.hpp",
+                                                str(_root),
+                                            ]
+                                        else:
+                                            _cmd = [
+                                                "grep", "-rlI",
+                                                "--include=*.cpp", "--include=*.cc",
+                                                "--include=*.cxx", "--include=*.h",
+                                                "--include=*.hpp", "-e", _tok, str(_root),
+                                            ]
+                                        _res = _sp.run(
+                                            _cmd,
+                                            capture_output=True, text=True,
+                                            timeout=min(20, _seed_remaining), check=False,
+                                        )
+                                    except Exception:
+                                        continue
+                                    for _f in (_res.stdout or "").splitlines():
+                                        _f = _f.strip()
+                                        if _f and _f not in _seed_files:
+                                            _seed_files.append(_f)
+                                            if len(_seed_files) >= 15:
+                                                break
+                                    if len(_seed_files) >= 15:
+                                        break
                                 if len(_seed_files) >= 15:
                                     break
-                            if len(_seed_files) >= 15:
-                                break
-                        if _seed_files:
-                            _existing = ccp_input.get("_candidate_callsite_files") or []
-                            ccp_input["_candidate_callsite_files"] = list(
-                                dict.fromkeys(list(_existing) + _seed_files)
-                            )
+                            if _seed_files:
+                                _existing = ccp_input.get("_candidate_callsite_files") or []
+                                ccp_input["_candidate_callsite_files"] = list(
+                                    dict.fromkeys(list(_existing) + _seed_files)
+                                )
+                                logger.info(
+                                    "[%s] knowledge seed added %d file(s) from %d symbol(s)",
+                                    self.definition.name, len(_seed_files), len(_seed_syms),
+                                )
+                        except Exception as _seed_exc:
                             logger.info(
-                                "[%s] knowledge seed added %d file(s) from %d symbol(s)",
-                                self.definition.name, len(_seed_files), len(_seed_syms),
+                                "[%s] knowledge seed symbols skipped: %s",
+                                self.definition.name, _seed_exc,
                             )
-                    except Exception as _seed_exc:
-                        logger.info(
-                            "[%s] knowledge seed symbols skipped: %s",
-                            self.definition.name, _seed_exc,
-                        )
                     for _k in (
                         "max_sibling_member_functions",
                         "max_direct_callers",
@@ -823,6 +860,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                         "max_crash_caller_search_files",
                         "_code_index_service",
                         "use_ctags_index",
+                        "use_filename_index",
+                        "intel_profile",
                     ):
                         if isinstance(problem, dict) and _k in problem and problem[_k] is not None:
                             ccp_input[_k] = problem[_k]
@@ -842,20 +881,28 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     )
 
             lifecycle_evidence: Dict[str, Any] = {}
-            try:
-                lifecycle_evidence = context.execute_tool(
-                    "lifecycle_code_search",
-                    {
-                        "resolved_stack": resolved,
-                        "code_context": code_context,
-                        "code_roots": location_roots,
-                        "max_results": problem.get("lifecycle_search_max_results", 120)
-                        if isinstance(problem, dict)
-                        else 120,
-                    },
+            _lifecycle_max = problem.get("lifecycle_search_max_results", 120)
+            _skip_lifecycle = problem.get("skip_lifecycle_code_search") or (
+                isinstance(_lifecycle_max, (int, float)) and _lifecycle_max <= 0
+            )
+            if _skip_lifecycle:
+                logger.info(
+                    "[%s] lifecycle code search skipped (fast/policy)",
+                    self.definition.name,
                 )
-            except Exception as lifecycle_exc:
-                logger.info("[%s] lifecycle code search skipped: %s", self.definition.name, lifecycle_exc)
+            else:
+                try:
+                    lifecycle_evidence = context.execute_tool(
+                        "lifecycle_code_search",
+                        {
+                            "resolved_stack": resolved,
+                            "code_context": code_context,
+                            "code_roots": location_roots,
+                            "max_results": int(_lifecycle_max) if _lifecycle_max is not None else 120,
+                        },
+                    )
+                except Exception as lifecycle_exc:
+                    logger.info("[%s] lifecycle code search skipped: %s", self.definition.name, lifecycle_exc)
 
             memory_context = ""
             memory_retrieval: Dict[str, Any] = {}
@@ -909,7 +956,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             pack_knowledge_context = ""
             domain_knowledge_enabled = bool(problem.get("enable_domain_knowledge", True)) if isinstance(problem, dict) else True
             try:
-                from knowledge_plane import retrieve_knowledge
+                from core.knowledge_plane import retrieve_knowledge
 
                 if domain_knowledge_enabled:
                     explicit_pack_dirs = problem.get("knowledge_pack_dirs") if isinstance(problem, dict) else None
@@ -950,7 +997,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 }
             knowledge_context = str(knowledge_retrieval.get("knowledge_context") or "")
             try:
-                from rag.retrieval_fusion import format_pack_knowledge_context, fuse_retrieval_hits
+                from core.rag.retrieval_fusion import format_pack_knowledge_context, fuse_retrieval_hits
 
                 fusion = fuse_retrieval_hits(
                     rule_hits=rule_hits,
@@ -1000,7 +1047,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
 
             # Gate B：结论完备性（可开跑 ≠ 可下结论）。不满足则停止 LLM，避免缺口上编故事。
             if scope in {"full", "gen_prompt_only"}:
-                from services.conclusion_readiness import evaluate_conclusion_readiness
+                from core.reasoning.conclusion_readiness import evaluate_conclusion_readiness
 
                 readiness = evaluate_conclusion_readiness(
                     parse_result=parse_result,
@@ -1038,7 +1085,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             # Gate B 通过只代表证据够分析；自动改码还要求 04b 里确有可替换的崩溃函数。
             code_location_readiness: Dict[str, Any] = {}
             if apply_ai_fixes and scope == "full":
-                from services.code_location_readiness import (
+                from core.evaluation.code_location_readiness import (
                     NO_EDITABLE_FUNCTION,
                     evaluate_code_location_readiness,
                 )
@@ -1089,7 +1136,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
 
             evidence_store = getattr(context, "evidence", None)
             if evidence_store is not None:
-                from services.evidence_ingest import ingest_code_context, ingest_memory_context
+                from core.context.evidence_ingest import ingest_code_context, ingest_memory_context
 
                 ingest_code_context(evidence_store, code_context)
                 if memory_context:
@@ -1161,7 +1208,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             )
             # === 追加结构化报告格式要求（确定性事实已在 04a 诊断段）===
             try:
-                from prompts.report_schema import get_report_instruction
+                from core.prompts.report_schema import get_report_instruction
                 verification = problem.get("verification") if isinstance(problem, dict) else None
                 verification_section = (
                     verification.get("verification")
@@ -1192,7 +1239,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 logger.debug("Report instruction injection skipped: %s", ri_exc)
             if isinstance(problem, dict):
                 problem["_crash_diagnosis"] = crash_diagnosis
-            if isinstance(problem, dict) and problem.get("_runtime_owned_context_loop"):
+            if isinstance(problem, dict) and runtime_owns_context_loop(problem):
                 return {
                     "status": "success",
                     "platform": self.platform,
@@ -1222,6 +1269,9 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     "_analyze_prepare": {
                         "initial_prompt": analysis_prompt,
                         "code_roots": location_roots,
+                        "code_context": code_context,
+                        "resolved_stack": resolved,
+                        "crash_diagnosis": crash_diagnosis,
                         "step": 5,
                         "total_steps": total_steps,
                         "skip_context_loop": context.llm is None,
@@ -1239,6 +1289,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 initial_prompt=analysis_prompt,
                 problem=problem,
                 code_roots=location_roots,
+                code_context=code_context,
                 step=5,
                 total_steps=total_steps,
             )
@@ -1302,7 +1353,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             return meta
         source_identity = problem.get("source_identity")
         if isinstance(source_identity, dict) and source_identity:
-            from services.evidence_contract import build_evidence_contract
+            from core.evaluation.evidence_contract import build_evidence_contract
 
             meta["source_identity"] = dict(source_identity)
             meta["evidence_contract"] = build_evidence_contract(problem)
@@ -1465,8 +1516,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         if endpoint is None:
             return
         try:
-            from tool_system.llm.llm_adapter import LLMAdapterFactory
-            from tool_system.llm.llm_router import build_llm_config_for_endpoint
+            from core.orchestration.llm.llm_adapter import LLMAdapterFactory
+            from core.orchestration.llm.llm_router import build_llm_config_for_endpoint
 
             engine = str(getattr(getattr(context, "trace", None), "engine", "") or "direct")
             cfg = build_llm_config_for_endpoint(endpoint, engine=engine)
@@ -1488,8 +1539,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         if state is None or getattr(state, "mode", "fixed") == "fixed":
             return
         try:
-            from tool_system.llm.llm_router import re_resolve_tier
-            from tool_system.llm.routing_policy import RoutingContext
+            from core.orchestration.llm.llm_router import re_resolve_tier
+            from core.orchestration.llm.routing_policy import RoutingContext
 
             diag = problem.get("_crash_diagnosis")
             if not isinstance(diag, dict):
@@ -1526,7 +1577,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         round_index: int = 0,
         stage: str = "analysis",
     ) -> Tuple[Any, str]:
-        from services.analyze_llm import (
+        from core.reasoning.analyze_llm import (
             active_model_name,
             analysis_token_attempts,
             announce_llm_failover,
@@ -1617,7 +1668,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             if llm_response is not None:
                 if router_state is not None:
                     try:
-                        from tool_system.llm.llm_router import record_call
+                        from core.orchestration.llm.llm_router import record_call
 
                         record_call(
                             router_state,
@@ -1635,7 +1686,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 same_model_retries_left -= 1
                 if router_state is not None:
                     try:
-                        from tool_system.llm.llm_router import record_call
+                        from core.orchestration.llm.llm_router import record_call
 
                         record_call(
                             router_state,
@@ -1652,7 +1703,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             same_model_retries_left = 1
             if router_state is not None:
                 try:
-                    from tool_system.llm.llm_router import failover_next, record_call
+                    from core.orchestration.llm.llm_router import failover_next, record_call
 
                     previous_model = active_model_name(context, router_state)
                     record_call(
@@ -1728,16 +1779,19 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         problem: Optional[Dict[str, Any]],
         code_roots: List[str],
         *,
+        code_context: Optional[Dict[str, Any]] = None,
         step: int = 4,
         total_steps: int = 4,
         runtime_state: Any = None,
         report_dir: Optional[str] = None,
     ) -> Tuple[str, str, List[Dict[str, Any]], Any, Optional[Dict[str, Any]], Optional[str]]:
-        from services.analyze_pipeline import run_analyze_context_loop
+        from core.reasoning.analyze_pipeline import run_analyze_context_loop
 
         prepare = {
             "initial_prompt": initial_prompt,
             "code_roots": code_roots,
+            "code_context": code_context if isinstance(code_context, dict) else {},
+            "crash_diagnosis": (problem or {}).get("_crash_diagnosis") if isinstance(problem, dict) else None,
             "step": step,
             "total_steps": total_steps,
         }
@@ -1773,6 +1827,161 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             and isinstance(node.get("snippet"), list)
             and bool(node.get("snippet"))
         )
+
+    @classmethod
+    def _chain_node_ids(cls, graph: Dict[str, Any]) -> Set[str]:
+        """调用链和按线程栈上出现过的节点 id。"""
+        found: Set[str] = set()
+        for key in ("call_chain_from_add2line", "call_chain_from_code"):
+            chains = graph.get(key) if isinstance(graph, dict) else None
+            if not isinstance(chains, list):
+                continue
+            for item in chains:
+                if not isinstance(item, dict):
+                    continue
+                for nid in item.get("nodes") or []:
+                    if isinstance(nid, str) and nid.strip():
+                        found.add(cls._norm_graph_nid(nid))
+        return found
+
+    @classmethod
+    def _source_edit_boundary(
+        cls,
+        graph: Dict[str, Any],
+        node_map: Dict[str, Any],
+        crash_node: Any,
+    ) -> Dict[str, Any]:
+        """区分可改函数和只作证据的无源码符号。
+
+        可改函数必须已有函数体，并且出现在调用链或按线程栈上。
+        没有调用链时，退回全部已定位函数，避免把源码整段藏起来。
+        """
+        chain_ids = cls._chain_node_ids(graph if isinstance(graph, dict) else {})
+        editable: List[str] = []
+        seen_sig: Set[str] = set()
+        for nid, node in node_map.items():
+            if not cls._function_node_has_snippet(node):
+                continue
+            norm = cls._norm_graph_nid(str(nid))
+            tags = str(node.get("source_tag") or node.get("label") or "")
+            on_chain = (not chain_ids) or norm in chain_ids or ("崩溃" in tags)
+            if not on_chain:
+                continue
+            signature = str(node.get("signature") or node.get("id") or "").strip()
+            if not signature or signature in seen_sig:
+                continue
+            seen_sig.add(signature)
+            editable.append(signature)
+        if cls._function_node_has_snippet(crash_node):
+            crash_sig = str(
+                crash_node.get("signature") or crash_node.get("id") or ""
+            ).strip()
+            if crash_sig and crash_sig not in seen_sig:
+                seen_sig.add(crash_sig)
+                editable.insert(0, crash_sig)
+        unlocated: List[str] = []
+        top_symbol = ""
+        frames = graph.get("stack_function_symbols") if isinstance(graph, dict) else None
+        if isinstance(frames, list):
+            for frame in frames:
+                text = str(
+                    frame.get("function") if isinstance(frame, dict) else frame or ""
+                ).strip()
+                if not text:
+                    continue
+                if not top_symbol:
+                    top_symbol = text
+                if text in unlocated:
+                    continue
+                if any(text in sig or sig in text for sig in seen_sig):
+                    continue
+                unlocated.append(text)
+                if len(unlocated) >= 12:
+                    break
+        if top_symbol:
+            crash_editable = any(
+                top_symbol in sig or sig in top_symbol for sig in seen_sig
+            )
+        else:
+            crash_editable = cls._function_node_has_snippet(crash_node)
+        return {
+            "crash_editable": crash_editable,
+            "editable_signatures": editable[:20],
+            "unlocated_symbols": unlocated,
+        }
+
+    @staticmethod
+    def _append_thread_cause_lines(lines: List[str]) -> None:
+        """线程数量和创建点可以成为根因，不要求与顶层帧有调用边。"""
+        lines.append(
+            "- 看门狗、主线程超时或 SIGKILL 的 wall-clock 耗尽时，顶层帧只是主线程卡住的位置。"
+            "必须核对日志里其它线程的数量、重复栈，以及是否在扩线程池或创建线程。"
+        )
+        lines.append(
+            "- 停在条件变量、消息循环或 TimedWait 上的函数，不要因为被定位到就修改等待本身。"
+        )
+        lines.append(
+            "- 线程创建、线程池扩容、线程入口若在当前代码库有函数体，即使和顶层符号没有调用边，"
+            "也可以列入必改。依据是线程数量、重复栈，以及创建点有没有上限。"
+        )
+        lines.append(
+            "- 若创建点已有收紧上限，重复栈只是正常空闲工人，写明线程侧没有缺陷，"
+            "不要为了产出补丁设置 propose_fix。"
+            "一百以上的 max，或一次 submit 按积压条数扩容，不算收紧上限。"
+        )
+        lines.append(
+            "- 本轮没有创建或扩池函数体时，用 context_requests 继续要 "
+            "`ThreadPool::expand_pool`、`work_thread`、pthread 或 `std::thread` 的创建点，"
+            "不要改等待函数凑补丁。"
+        )
+        lines.append(
+            "- 栈上出现 expand_pool 或 work_thread 时，还要取决定扩容数量的函数"
+            "（如 ThreadPool::submit）和设置 min/max 的构造处，不能只读 expand_pool。"
+        )
+        lines.append(
+            "- 要类声明时用 class 或 read_file，不要把类名写成 field。"
+            "iOS 看门狗且主线程卡在 dispatch_sync 时，grep "
+            "`dispatch_sync(dispatch_get_main_queue`，搜到的函数可以列入必改。"
+        )
+        lines.append(
+            "- 领域知识点名的文件和函数，必须先取回正文再改。"
+            "正文已在上下文里时，最终回答必须把这些函数写入「需要修改的函数（必改）」，"
+            "给出完整函数，并设置 next_action.kind 为 propose_fix。"
+            "采样栈没有闭合等待环，不能当作不改的理由。"
+            "知识写明不要改的等待函数，不要列入必改。"
+        )
+
+    @staticmethod
+    def _append_source_boundary_lines(lines: List[str], boundary: Dict[str, Any]) -> None:
+        """把无源码符号标成不可改，把已定位函数标成可改。"""
+        unlocated = list(boundary.get("unlocated_symbols") or [])
+        editable = list(boundary.get("editable_signatures") or [])
+        crash_editable = bool(boundary.get("crash_editable"))
+        if crash_editable and not unlocated:
+            return
+        lines.append("## 源码边界")
+        lines.append(
+            "- 无源码帧只说明崩溃从哪里暴露，禁止列入「需要修改的函数（必改）」，"
+            "禁止编造函数体，也禁止把它们当作下一轮要修改的源码目标。"
+        )
+        if unlocated:
+            lines.append("- 无源码、不可改：")
+            for name in unlocated:
+                lines.append(f"  - `{name}`")
+        elif not crash_editable:
+            lines.append("- 崩溃点符号在当前代码库中没有对应函数体，按无源码、不可改处理。")
+        if editable:
+            lines.append("- 可改（已在当前代码库定位到函数体，且位于本次调用链或相关线程）：")
+            for name in editable:
+                lines.append(f"  - `{name}`")
+            lines.append(
+                "- 顶层帧无源码、下层 native 已定位，且调用链能解释这次崩溃时，"
+                "用这些可改函数修复 native 层原因。"
+            )
+        else:
+            lines.append("- 当前调用链上没有已定位函数。不要改无关的等待函数来凑补丁。")
+        BaseCrashAnalysisWorkflow._append_thread_cause_lines(lines)
+        lines.append("")
 
     @classmethod
     def _resolve_max_prompt_stack_frame_functions(
@@ -2320,7 +2529,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             ]
         )
         try:
-            from services.conclusion_readiness import prompt_os_constraint_lines
+            from core.reasoning.conclusion_readiness import prompt_os_constraint_lines
 
             for os_line in prompt_os_constraint_lines(parse_result, code_context):
                 lines.append(os_line)
@@ -2338,7 +2547,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 "- 容器竞态的共享对象是被并发读写的那个容器。复用的 mutex 必须在源码里同时包住",
                 "  该容器的读操作和写操作。锁里只拷出指针、任务组或其它成员，解锁后再",
                 "  erase / emplace / 迭代该容器，不算已保护。保护其它成员的邻近锁不能代替。",
-                "- 补丁必须同时覆盖崩溃函数和写该容器的函数，写端的就地修改留在同一把锁里。",
+                "- 补丁须覆盖实际读写操作；已有写端锁覆盖完整时，不必修改写端函数。",
                 "  Wait 等阻塞调用放在锁外。不遍历、不修改该容器的函数不要改。",
                 "- 若没有任何已有锁同时罩住该容器的读和写，可以新增一把锁。",
                 "  类型、初始化（如 Create）和加锁写法必须照抄本类已有锁。",
@@ -2349,8 +2558,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 "- 类型名含 ScopedLock 的区间锁在析构时解锁，不要对锁对象调用 Unlock()。",
                 "  Wait 等阻塞调用放在该对象所在代码块结束之后。",
                 "- 不得把模板头文件行号安到业务 .cpp 函数上作为崩溃行。",
-                "- 崩溃指令若内联在另一个工程函数中，以该函数为修改对象，",
-                "  不要改成栈上更外层的调用者。",
+                "- 崩溃指令内联位置是调查起点，不限定修复层级；允许在调用方修复，",
+                "  但须给出完整调用方源码，证明锁覆盖实际读写、锁顺序一致且无递归加锁。",
                 "- 编译时行号若落在已定位函数范围外，以该本地函数体为修改对象，",
                 "  不要把编译时行号当成要改的行；这条不覆盖上一条。",
                 "  上下文足够时仍须输出修复代码。",
@@ -2431,7 +2640,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                         )
                     if str(crash_summary.get("inlined_instruction_function") or "").strip():
                         lines.append(
-                            "  - 崩溃指令内联在该函数中，不要改成栈上更外层的调用者。"
+                            "  - 崩溃指令内联在该函数中；调用方修复须证明完整覆盖及锁安全。"
                         )
             else:
                 pos_summary = format_crash_position_summary_line(
@@ -3285,6 +3494,24 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             max_function_chars=prompt_filter_opts.max_function_chars_in_prompt,
             stats=filter_stats,
         )
+        fast_source = isinstance(problem, dict) and problem.get("intel_profile") == "fast"
+        if fast_source:
+            from core.context.priority_source import prioritize_source
+            roots = problem.get("scan_roots") or problem.get("code_roots") or []
+            included_records, priority_audit = prioritize_source(
+                ordered_records, roots if isinstance(roots, list) else [],
+                max_functions=min(16, prompt_filter_opts.max_functions_in_prompt)
+                if prompt_filter_opts.max_functions_in_prompt > 0 else 16,
+                max_chars=min(16000, prompt_filter_opts.max_function_chars_in_prompt)
+                if prompt_filter_opts.max_function_chars_in_prompt > 0 else 16000,
+            )
+            filter_stats["priority_source"] = priority_audit
+            filter_stats["included_count"] = len(included_records)
+            filter_stats["used_function_chars"] = sum(
+                len("\n".join(r["node"].get("snippet") or [])) for r in included_records
+            )
+            excluded_index_lines = ["- " + name + "（预算未纳入，可按符号请求）"
+                                    for name in priority_audit["omitted"]]
         # 将 prompt 裁剪/未纳入信息写入 code_context（03_code_content_provider.json），
         # 避免把元信息噪音塞进 05_ai_final_tip 文本。
         if isinstance(code_context, dict):
@@ -3368,6 +3595,9 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     if t in tag_set
                 ]
                 block_lines = [f"#### 函数源码: {sig}", f"- 文件: {node.get('file', 'N/A')}"]
+                if fast_source:
+                    block_lines[0] = f"### 优先源码 P{rec['evidence_priority']}: {sig}"
+                    block_lines.append("- 检索依据: " + rec["evidence_reason"])
                 if keep_tags:
                     block_lines.append(f"- 来源标签: {', '.join(keep_tags)}")
                 if not is_complete_snippet:
@@ -3377,6 +3607,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 block_lines.append("")
                 lines.extend(block_lines)
                 # 崩溃行相关：另存一份保活，供 context_loop 24KB 压缩优先保留
+                if fast_source:
+                    continue  # 每个函数只发送一次，原子段落按优先级保留。
                 if tag_set & _CRASH_LINE_KEEP_TAGS:
                     if "参数求值被调" in tag_set:
                         keep_rank = 0
@@ -3417,13 +3649,15 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                             sig for _rank, sig, _block in sorted(bypass_keep_items, key=lambda x: (x[0], x[1]))
                         ]
 
-        # 输出类骨架（强归因且已写入 graph 时才有）：完整类结构供结构性修复参考
-        emit_class_skeleton = not (
+        # 输出类骨架：graph 中已有 class_skeleton 即写入提示词。
+        # 排查线索级归因也需要成员声明（加锁/改成员），仅加警示，不再整段省略。
+        investigation_skel = (
             isinstance(crash_summary, dict)
             and crash_summary.get("selected_analysis_is_crash_thread") is False
         )
         # 供预算压缩保活：在「# 崩溃分析任务」前再贴一份短摘要（人工分析关键路径）
         sync_keepalive_blocks: List[List[str]] = []
+        emit_class_skeleton = True
         if emit_class_skeleton:
             sync_line_re = re.compile(
                 r"(?i)(mutex|rwlock|spinlock|semaphore|critical|locker|\block\b|m_p\w+|m_\w*Mutex|m_\w*Lock)"
@@ -3437,11 +3671,26 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     continue
                 cls_name = n.get("class_name", "Unknown")
                 skel_file = n.get("file", "N/A")
-                lines.append(f"### 崩溃所属类骨架（{cls_name}）")
+                role = str(n.get("role") or "")
+                title = (
+                    f"### 相关类骨架（{cls_name}）"
+                    if role == "related_class_skeleton"
+                    else f"### 崩溃所属类骨架（{cls_name}）"
+                )
+                lines.append(title)
                 lines.append(f"- 文件: {skel_file}")
+                if investigation_skel:
+                    lines.append(
+                        "- 注意: 当前分析入口为排查线索级归因；类骨架供结构性修复参考，"
+                        "勿单独当作崩溃点证明。"
+                    )
                 lines.append("- 说明: 以下为类的精简骨架（成员变量 + 函数签名），函数体已省略。")
                 lines.append("  若修复方案需要修改成员变量声明（如 volatile → std::atomic）或其他未列出函数体的函数，")
                 lines.append("  请在修复代码中明确给出对应修改。")
+                lines.append(
+                    "  需要新增标准锁成员时，请在修复代码中给出「锚点成员 + 新锁」两行声明块"
+                    "（可含 mutable std::mutex），不要只请求同类材料而不输出补丁。"
+                )
                 field_names = [str(x).strip() for x in member_fields if str(x).strip()]
                 # 通用同步原语命名启发（不绑定具体业务类/字段）
                 sync_hint = re.compile(
@@ -3913,6 +4162,14 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             )
             lines.extend(write_keep_lines)
 
+        edit_boundary = self._source_edit_boundary(
+            graph if isinstance(graph, dict) else {},
+            node_map,
+            crash_node,
+        )
+        self._append_source_boundary_lines(lines, edit_boundary)
+        crash_editable = bool(edit_boundary.get("crash_editable"))
+
         lines.append("# 崩溃分析任务")
         if prompt_mode == "fix":
             lines.append("基于提供的实际源代码，分析本次崩溃的直接原因和根本原因，并给出可以直接应用到工程中的修复代码。")
@@ -3965,7 +4222,9 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
         lines.append(
             "- **多假说分级（必须）**：禁止只给一个假说就收工。"
             "若上文源码中存在多个机制都可能解释或加重本次故障，须并列并分级："
-            "主根因（解释检测点+栈，必须给出可应用修复）与旁路/次要假设"
+            "主根因（解释检测点+栈；崩溃点已有函数体时必须给出可应用修复，"
+            "崩溃点无源码时修复「源码边界」里的可改函数，"
+            "或当前库中造成线程过多的创建/扩池函数）与旁路/次要假设"
             "（同文件或同调用链上的独立缺陷；标明与本次崩溃关系："
             "`直接` / `可能加重` / `无关但建议修`，以及证据等级）。"
             "禁止把旁路缺陷写成唯一根因而忽略栈更贴合的主因；"
@@ -4013,15 +4272,27 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             lines.append("以上输出内容须满足下文「必须遵守的规则」。")
             if isinstance(evidence_summary, dict) and evidence_summary.get("auto_fix_allowed") is False:
                 lines.append("")
-                lines.append(
-                    "**重要**：当前图边不足（auto_fix_allowed=false）。"
-                    "calls_stack_order 只说明调用顺序，不取消改码。"
-                    "崩溃函数必须列入必改并给出最小修复；"
-                    "不得对崩溃点函数做 this==nullptr 类防护。"
-                    "上文已有完整函数体时输出完整可替换函数；"
-                    "只有签名或压缩片段时仍列入必改并写明要改的语句，"
-                    "不要因为缺少图边或函数体被压缩就把必改列表留空。"
-                )
+                if crash_editable:
+                    lines.append(
+                        "**重要**：当前图边不足（auto_fix_allowed=false）。"
+                        "calls_stack_order 只说明调用顺序，不取消改码。"
+                        "崩溃函数必须列入必改并给出最小修复；"
+                        "不得对崩溃点函数做 this==nullptr 类防护。"
+                        "上文已有完整函数体时输出完整可替换函数；"
+                        "只有签名或压缩片段时仍列入必改并写明要改的语句，"
+                        "不要因为缺少图边或函数体被压缩就把必改列表留空。"
+                    )
+                else:
+                    lines.append(
+                        "**重要**：当前图边不足（auto_fix_allowed=false）。"
+                        "崩溃点符号没有函数体，禁止列入必改，也禁止编造函数体。"
+                        "可以修改「源码边界」里的可改函数，也可以修改当前库中造成线程过多的"
+                        "创建或扩池函数。等待函数本身不要改。"
+                        "线程数量和创建点都正常，或创建点不在当前代码库时，不要设置 propose_fix。"
+                        "一百以上的 max，或一次 submit 按积压条数扩容，不算收紧上限。"
+                        "领域知识已点名且正文已在上下文里时，必须列入必改并设置 propose_fix。"
+                        "创建或扩池函数还不在上下文里时，先用 context_requests 取它们。"
+                    )
             lines.append("")
             lines.append("## 输出格式")
             lines.append("### 结论（崩溃定位与根因）")
@@ -4117,12 +4388,29 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 "禁止将 `OtherClass::apply()` 的函数体写入 `ThisClass::apply()` 所在文件。"
             )
             lines.append("- 如果确实需要调整函数签名或类接口，不能输出自动替换代码；应放到“无法生成完整修复代码/需人工处理”并说明需要人工同步修改声明、定义和所有调用点。")
-            lines.append(
-                "- 崩溃函数必须列入「需要修改的函数（必改）」。"
-                "上文已有完整函数体时，修复代码必须是完整函数，禁止省略号。"
-                "上文只有签名或压缩片段时，仍列入必改，并写明要替换的原语句；"
-                "不要因为函数体不完整就把本次崩溃放进「需人工处理」。"
-            )
+            if crash_editable:
+                lines.append(
+                    "- 崩溃函数必须列入「需要修改的函数（必改）」。"
+                    "上文已有完整函数体时，修复代码必须是完整函数，禁止省略号。"
+                    "上文只有签名或压缩片段时，仍列入必改，并写明要替换的原语句；"
+                    "不要因为函数体不完整就把本次崩溃放进「需人工处理」。"
+                )
+            else:
+                lines.append(
+                    "- 崩溃点符号在当前代码库中没有函数体，禁止列入「需要修改的函数（必改）」，"
+                    "禁止编造该函数的实现。"
+                )
+                lines.append(
+                    "- 必改可以是「源码边界」里的可改函数，也可以是当前代码库里解释"
+                    "线程数量、线程池扩容或线程创建的函数；这些函数和顶层符号没有调用边时仍可改。"
+                )
+                lines.append(
+                    "- 不要修改只停在等待上的函数来凑补丁。"
+                    "线程数量和创建点都正常，或创建点不在当前代码库时，不要设置 propose_fix。"
+                    "一百以上的 max，或一次 submit 按积压条数扩容，不算收紧上限。"
+                    "领域知识已点名且正文已在上下文里时，必须列入必改并设置 propose_fix。"
+                    "创建或扩池函数还不在上下文里时，先用 context_requests 取它们。"
+                )
             lines.append(
                 "- 其它函数在上文给出完整函数体，或能根据已读源码写出完整函数时，输出可替换代码。"
                 "禁止用类骨架、省略号或不存在的函数冒充修复。"
@@ -4130,7 +4418,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             lines.append("- 禁止在修复函数中用注释表示保留原逻辑；所有未改动但仍需要保留的原代码也必须原样写出。")
         else:
             lines.append("**必须提供**：")
-            from services.context_loop_contract import (
+            from core.context.context_loop_contract import (
                 build_round0_must_provide_lines,
                 build_round0_output_format_lines,
             )
@@ -4186,7 +4474,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 lines.append("```")
                 lines.append("")
                 lines.append("补充说明：支持的 `context_requests[].type` 与 Agent 回填形式：")
-                from services.context_observation_resolver import supported_context_request_types_doc
+                from core.context.context_observation_resolver import supported_context_request_types_doc
 
                 lines.append(supported_context_request_types_doc())
             lines.append("")
@@ -4237,7 +4525,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                     "并在「修复代码」给出完整函数定义。示例代码不会被自动扩写成补丁。"
                 )
                 if isinstance(problem, dict) and problem.get("apply_ai_fixes"):
-                    from services.context_loop_contract import build_repair_code_requirement_lines
+                    from core.context.context_loop_contract import build_repair_code_requirement_lines
 
                     lines.extend(build_repair_code_requirement_lines())
             lines.append(
@@ -4588,7 +4876,7 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
                 line_no = 1
 
             try:
-                from services.tool_invoke import snippet_extractor_executor
+                from core.actions.tool_invoke import snippet_extractor_executor
 
                 exec_fn = snippet_extractor_executor(context=context)
                 out = exec_fn(

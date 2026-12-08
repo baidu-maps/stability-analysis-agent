@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import unittest
 
-from services.feedback_analyze import build_feedback_prompt_overlay, resolve_feedback_mode
-from services.repair_edit_loop import (
+from core.reasoning.feedback_analyze import build_feedback_prompt_overlay, resolve_feedback_mode
+from core.services.repair_edit_loop import (
     build_edit_feedback_overlay,
     classify_verification_failure,
     resolve_max_repair_edit_rounds,
     should_run_repair_edit_loop,
 )
-from services.verification import (
+from core.evaluation.verification import (
     VerificationCandidate,
     build_auto_verification_config,
     build_verification_config_with_reproduce_priority,

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from knowledge_plane import retrieve_knowledge
+from core.knowledge_plane import retrieve_knowledge
 
 
 def _pack(root: Path, pack_id: str, hints, related=None, globs=None) -> Path:

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
-from tool_system import BaseTool, ToolDefinition
+from core.orchestration import BaseTool, ToolDefinition
 from .core import diagnose_api_fault
 
 

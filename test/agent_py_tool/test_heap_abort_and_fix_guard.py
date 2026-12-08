@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from rag.deterministic_analyzer import DeterministicAnalyzer
-from services.code_locator import CodeLocatorService, LocatorConfig
-from services.code_fixer import (
+from core.rag.deterministic_analyzer import DeterministicAnalyzer
+from core.services.code_locator import CodeLocatorService, LocatorConfig
+from core.services.code_fixer import (
     _check_null_guard_only_patch,
     _extracted_block_matches_signature,
     _replacement_signature_compatible,
@@ -38,7 +38,7 @@ from tools.crash_parser.abort_message import (
     thread_type_from_name,
 )
 from tools.crash_parser.meta import extract_crash_info
-from services.analyze_llm import resolve_analysis_prompt_cap, truncate_analysis_prompt
+from core.reasoning.analyze_llm import resolve_analysis_prompt_cap, truncate_analysis_prompt
 
 
 class TestAbortMessageAndHeapAbort(unittest.TestCase):

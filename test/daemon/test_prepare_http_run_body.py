@@ -21,7 +21,7 @@ from daemon.server import (
     _run_fingerprint,
     set_deny_local_path_fields,
 )
-from protocol.models import RunEvent
+from core.protocol.models import RunEvent
 import time
 
 

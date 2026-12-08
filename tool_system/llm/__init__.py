@@ -1,45 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-LLM 模块
-"""
+"""Compatibility shim: tool_system.llm -> core.orchestration.llm (P2 migration)."""
 
-from .llm_adapter import (
-    BaseLLMAdapter,
-    DirectLLMAdapter,
-    LangChainLLMAdapter,
-    LangGraphLLMAdapter,
-    ReplayLLMAdapter,
-    LLMAdapterFactory,
-    LLMResponse,
-)
-from .llm_router import (
-    LLMRouterState,
-    build_llm_config_for_endpoint,
-    failover_next,
-    normalize_mode,
-    re_resolve_tier,
-    record_call,
-    resolve_for_run,
-    resolve_mode_from_config,
-    skipped_summary,
-)
+from __future__ import annotations
 
-__all__ = [
-    "BaseLLMAdapter",
-    "DirectLLMAdapter",
-    "LangChainLLMAdapter",
-    "LangGraphLLMAdapter",
-    "ReplayLLMAdapter",
-    "LLMAdapterFactory",
-    "LLMResponse",
-    "LLMRouterState",
-    "build_llm_config_for_endpoint",
-    "failover_next",
-    "normalize_mode",
-    "re_resolve_tier",
-    "record_call",
-    "resolve_for_run",
-    "resolve_mode_from_config",
-    "skipped_summary",
-]
+from core.orchestration.llm import *  # noqa: F401,F403
+
+_impl = __import__("core.orchestration.llm", fromlist=["_"])
+
+
+def __getattr__(name):
+    """Forward any attribute to the real module."""
+    return getattr(_impl, name)

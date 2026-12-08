@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.code_location_readiness import evaluate_code_location_readiness
+from core.evaluation.code_location_readiness import evaluate_code_location_readiness
 
 
 def _code_context(*, with_file: bool = True) -> dict:

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.evaluation import evaluate_suite, summarize_matrix
+from core.evaluation.evaluation import evaluate_suite, summarize_matrix
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

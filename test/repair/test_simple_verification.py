@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 
-from services.simple_verification import (
+from core.evaluation.simple_verification import (
     IssueVerificationScript,
     RegressionVerificationScript,
     ReproductionScenario,
@@ -10,7 +10,7 @@ from services.simple_verification import (
     VerificationRunner,
     VerificationStatus,
 )
-from prompts.report_schema import get_report_instruction
+from core.prompts.report_schema import get_report_instruction
 
 
 class Issue(IssueVerificationScript):

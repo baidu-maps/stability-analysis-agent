@@ -4,13 +4,22 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from services.feedback_analyze import (
+from core.reasoning.feedback_analyze import (
     build_feedback_prompt_overlay,
     should_run_feedback_analyze,
 )
 
 
 class FeedbackAnalyzeTests(unittest.TestCase):
+    def test_no_post_edit_report_replay_after_empty_fast_analysis(self):
+        opts = {"intel_profile": "fast", "apply_ai_fixes": True}
+        judge = {"verdict": "reject", "questions": ["Where is the patch?"]}
+        for request in [opts, {"effective_parameters": opts}]:
+            self.assertFalse(should_run_feedback_analyze(
+                {"analysis": ""}, verification_status="skipped", judge=judge, problem=request))
+            self.assertTrue(should_run_feedback_analyze(
+                {"analysis": "candidate"}, verification_status="failed", judge=judge, problem=request))
+
     def test_should_run_on_failed_verification(self):
         self.assertTrue(
             should_run_feedback_analyze(
@@ -37,13 +46,13 @@ class FeedbackAnalyzeTests(unittest.TestCase):
         self.assertIn("executable check", text)
         self.assertIn("prior root cause", text)
 
-    @patch("services.feedback_analyze.call_analyze_llm_with_phase")
+    @patch("core.reasoning.feedback_analyze.call_analyze_llm_with_phase")
     def test_run_feedback_analyze_updates_result(self, mock_llm):
         mock_llm.return_value = (
             SimpleNamespace(content='{"agent_can_fetch_more": false, "context_requests": [], "analysis": "revised"}'),
             "prompt-used",
         )
-        from services.feedback_analyze import run_feedback_analyze
+        from core.reasoning.feedback_analyze import run_feedback_analyze
 
         context = MagicMock()
         context.observations = MagicMock()

@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from tool_system import BaseWorkflow, WorkflowContext, WorkflowDefinition
+from core.orchestration import BaseWorkflow, WorkflowContext, WorkflowDefinition
 from tools.native_leak_diagnosis.core import collect_source_search_queries
+from domain import runtime_owns_context_loop
 
 
 def _build_prompt(diagnosis: Dict[str, Any], code_search: List[Dict[str, Any]], *, agent_loop: str = "single") -> str:
@@ -43,7 +44,7 @@ def _build_prompt(diagnosis: Dict[str, Any], code_search: List[Dict[str, Any]], 
     ])
     agent_loop = str(agent_loop or "single")
     if agent_loop == "context_loop":
-        from services.context_loop_contract import (
+        from core.context.context_loop_contract import (
             build_round0_must_provide_lines,
             build_round0_output_format_lines,
         )
@@ -103,7 +104,7 @@ class NativeLeakAnalysisWorkflow(BaseWorkflow):
             agent_loop=str(problem.get("agent_loop") or "single"),
         )
         scope = str(problem.get("scope") or "gen_prompt_only")
-        if isinstance(problem, dict) and problem.get("_runtime_owned_context_loop"):
+        if isinstance(problem, dict) and runtime_owns_context_loop(problem):
             return {
                 "status": "success",
                 "workflow": self.definition.name,

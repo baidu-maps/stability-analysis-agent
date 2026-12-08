@@ -9,8 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
-from services.code_fixer import CodeFixer, extract_candidate_nodes
+from core.actions.tool import BaseTool, ToolDefinition
+from core.services.code_fixer import CodeFixer, extract_candidate_nodes
 
 
 class FixCodeApplierTool(BaseTool):

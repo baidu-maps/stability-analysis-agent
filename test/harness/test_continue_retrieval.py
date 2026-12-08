@@ -3,10 +3,10 @@ import time
 import unittest
 from pathlib import Path
 
-from services.code_evidence_index import CodeEvidenceIndex
-from services.crash_evidence_retriever import CrashEvidenceRetriever
-from services.context_compactor import ContextCompactor
-from services.context_engine import CallableContextResolver, ContextResolverRegistry
+from core.context.code_evidence_index import CodeEvidenceIndex
+from core.context.crash_evidence_retriever import CrashEvidenceRetriever
+from core.context.context_compactor import ContextCompactor
+from core.context.context_engine import CallableContextResolver, ContextResolverRegistry
 
 
 class ContinueRetrievalTests(unittest.TestCase):

@@ -42,8 +42,20 @@ not re-inject the complete round-0 `EvidenceStore` package.
 Round artifacts and `05b_pre_round_add_res.json` include `schema_version: 2`.
 
 Termination reasons are `model_final`, `max_rounds`,
-`all_requests_blocked`, `invalid_schema`, `llm_budget_exhausted`, and
-`llm_error`.
+`all_requests_blocked`, `invalid_schema`, `llm_budget_exhausted`,
+`llm_error`, `ready_to_fix`, and `insufficient_evidence`.
+
+When `apply_ai_fixes` is on and the model declares `propose_fix` (or emits
+修复代码), the loop runs cheap pre-exit gates before `ready_to_fix`:
+
+1. surface format / fences (`fix_recovery_revision`, `fix_format_revision`)
+2. **dry-run extractability** via `services/fix_applyability_gate.py`
+   (`fix_applyability_revision`) — same extractor + `RepairPlan` schema as
+   apply, but no worktree write
+
+Failed dry-run injects structured feedback and consumes one revision slot.
+Post-apply static/safety checks remain in `repair_pipeline` / `repair_edit_loop`
+and are not moved into the analyze loop.
 
 ## Context request types
 

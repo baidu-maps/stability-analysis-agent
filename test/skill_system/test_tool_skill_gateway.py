@@ -10,14 +10,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from skill_system.models import SkillBundle, SkillFrontmatter, SkillPackageManifest
-from skill_system.runtime import SkillRuntime
+from core.skill_system.models import SkillBundle, SkillFrontmatter, SkillPackageManifest
+from core.skill_system.runtime import SkillRuntime
 
 
 class ToolSkillGatewayTests(unittest.TestCase):
-    @patch("skill_system.runtime.register_skill_exports")
+    @patch("core.skill_system.runtime.register_skill_exports")
     @patch("tools.register_all_tools")
-    @patch("tool_system.ToolAndWorkflowRegistry")
+    @patch("core.orchestration.ToolAndWorkflowRegistry")
     def test_tool_skill_routes_through_gateway(self, mock_registry_cls, mock_register_tools, mock_register_exports):
         registry = MagicMock()
         mock_registry_cls.return_value = registry

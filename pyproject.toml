@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stability-analysis-agent"
-version = "1.7.9"
+version = "1.7.9.1"
 description = "Agent framework that builds evidence chains from Crash/ANR/OOM logs, auto-fixes Crash code, and plugs into test verification & bug trackers"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -60,7 +60,7 @@ Changelog = "https://github.com/baidu-maps/stability-analysis-agent/blob/main/CH
 # 项目根目录平铺结构：agent/ tools/ rag/ workflows/ daemon/ tool_system/ protocol/ prompts/ cli/ 均为顶级子包
 # pip install -e . 后可直接 from agent.xxx / from tools.xxx 等导入
 [tool.hatch.build.targets.wheel]
-packages = ["agent", "tools", "rag", "knowledge_plane", "workflows", "daemon", "tool_system", "skill_system", "protocol", "prompts", "cli", "services"]
+packages = ["agent", "tools", "rag", "knowledge_plane", "workflows", "daemon", "tool_system", "skill_system", "protocol", "prompts", "cli", "services", "domain", "core", "core.orchestration", "core.orchestration.llm", "core.services", "core.rag", "core.rag.seed_data", "core.planning", "core.reasoning", "core.actions", "core.memory", "core.context", "core.evaluation", "core.output", "core.knowledge_plane", "core.skill_system", "core.skill_system.skill_templates", "core.protocol", "core.prompts", "core.agent", "core.intelligence", "core.programming"]
 output-dir = "output/dist"
 
 # Ship example templates next to the cli package (never include *.local.json secrets)

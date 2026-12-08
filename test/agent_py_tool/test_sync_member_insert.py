@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.code_fixer import (
+from core.services.code_fixer import (
     CodeFixer,
     _extract_member_declaration_edits,
     _members_introduced_by_declaration_edits,
@@ -141,7 +141,7 @@ void CGridLayer::CancelTask(bool wait)
 
     def test_scoped_lock_unlock_call_is_rejected(self):
         """区间锁对象上的 Unlock() 不能当作解锁。"""
-        from services.code_fixer import _validate_sync_api_consistency
+        from core.services.code_fixer import _validate_sync_api_consistency
 
         replacement = (
             "void Layer::Cancel()\n"
@@ -156,7 +156,7 @@ void CGridLayer::CancelTask(bool wait)
 
     def test_create_init_skips_preprocessor_branch(self):
         """同类 Create 在 #if 里时，初始化插到无条件的那一处旁边。"""
-        from services.code_fixer import _insert_mutex_create_beside_sibling
+        from core.services.code_fixer import _insert_mutex_create_beside_sibling
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -190,7 +190,7 @@ void CGridLayer::CancelTask(bool wait)
 
     def test_create_init_refuses_when_every_sibling_is_conditional(self):
         """同类 Create 全在预处理条件里时，不挑其中一支插入。"""
-        from services.code_fixer import _insert_mutex_create_beside_sibling
+        from core.services.code_fixer import _insert_mutex_create_beside_sibling
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

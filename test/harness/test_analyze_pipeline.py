@@ -3,8 +3,8 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock, patch
 
-from services.analyze_pipeline import run_analyze_context_loop
-from services.context_loop_contract import build_round0_output_format_lines
+from core.reasoning.analyze_pipeline import run_analyze_context_loop
+from core.context.context_loop_contract import build_round0_output_format_lines
 
 
 class AnalyzePipelineTests(unittest.TestCase):
@@ -15,9 +15,9 @@ class AnalyzePipelineTests(unittest.TestCase):
         self.assertIn("`read_file`", blob)
         self.assertIn("grep_matches", blob)
 
-    @patch("services.analyze_pipeline.run_agent_context_loop")
+    @patch("core.reasoning.analyze_pipeline.run_agent_context_loop")
     def test_run_analyze_context_loop_injects_repo_map(self, mock_loop) -> None:
-        from services.agent_context_loop import ContextLoopResult
+        from core.reasoning.agent_context_loop import ContextLoopResult
 
         mock_loop.return_value = ContextLoopResult(
             analysis_text="done",

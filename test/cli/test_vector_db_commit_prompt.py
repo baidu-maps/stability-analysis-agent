@@ -87,8 +87,8 @@ class VectorDbCommitPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             report_dir = _eligible_report(tmp)
             applied = json.loads((report_dir / "08_apply_ai_fixes.json").read_text(encoding="utf-8"))
-            with mock.patch("rag.runtime.rag_stack_available", return_value=True), mock.patch(
-                "rag.case_writer.commit_from_report_dir",
+            with mock.patch("core.rag.runtime.rag_stack_available", return_value=True), mock.patch(
+                "core.rag.case_writer.commit_from_report_dir",
                 return_value={"ok": True, "pattern_id": "pattern_x", "vector_db_path": "/tmp/vdb"},
             ):
                 cli_main._maybe_commit_vector_db_after_fix(

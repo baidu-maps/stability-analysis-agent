@@ -1,7 +1,7 @@
 import unittest
 
-from services.action_failures import normalize_action_result
-from services.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
+from core.actions.action_failures import normalize_action_result
+from core.context.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
 
 
 class HypothesisObservationSemanticsTests(unittest.TestCase):

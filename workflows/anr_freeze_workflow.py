@@ -21,7 +21,8 @@ from tools.parse_crash_errors import (
     pipeline_skip_metadata,
 )
 from tools.resolve_stack_errors import resolved_stack_has_usable_resolution
-from tool_system import BaseWorkflow, WorkflowDefinition, WorkflowContext
+from domain import runtime_owns_context_loop
+from core.orchestration import BaseWorkflow, WorkflowDefinition, WorkflowContext
 from tools.crash_parser.log_kind_classifier import (
     LOG_KIND_MIXED_ANR_CRASH,
     is_anr_family_kind,
@@ -64,26 +65,38 @@ def _build_anr_prompt(
         lines.append(f"- 原因摘要: {crash_info.get('crash_reason')}")
     lines.append("")
 
-    # 线程热点概览（符号化或原始栈）
-    threads = []
-    if isinstance(resolved_stack, dict):
-        threads = resolved_stack.get("resolved_threads") or []
-    if not threads and isinstance(parse_result, dict):
-        threads = parse_result.get("threads") or []
-    if isinstance(threads, list) and threads:
+    from tools.stack_hotspot_analyzer import collect_prompt_threads
+
+    threads = collect_prompt_threads(
+        resolved_stack if isinstance(resolved_stack, dict) else {},
+        parse_result if isinstance(parse_result, dict) else {},
+    )
+    total = meta.get("thread_count_total")
+    extracted = meta.get("thread_count_extracted")
+    if total or extracted:
+        lines.append("## 线程数量")
+        if total is not None:
+            lines.append(f"- 日志中的线程块数量: {total}")
+        if extracted is not None:
+            lines.append(f"- 送入本次分析的代表线程: {extracted}")
+        lines.append("- 相同栈已合并，线程名里的 same_stack_count 是这一类栈的条数。")
+        lines.append("- 这些线程已经在下面的栈里，不要再向用户索要全线程日志。")
+        lines.append("")
+    if threads:
         lines.append("## 线程栈概览（前若干帧）")
-        for th in threads[:8]:
+        for th in threads[:13]:
             if not isinstance(th, dict):
                 continue
-            tid = th.get("tid") or th.get("thread_id") or "?"
+            tid = th.get("tid") or th.get("thread_index") or th.get("thread_id") or "?"
             name = th.get("name") or th.get("thread_name") or ""
             role = []
             if th.get("is_crash_thread") or th.get("is_main"):
                 role.append("主/归因")
             role_s = f"（{'/'.join(role)}）" if role else ""
-            lines.append(f"- Tid={tid} {name}{role_s}")
+            lines.append(f"- Thread {tid} {name}{role_s}".rstrip())
             frames = th.get("frames") or []
-            for fr in (frames if isinstance(frames, list) else [])[:6]:
+            frame_limit = 6 if th.get("is_crash_thread") else 12
+            for fr in (frames if isinstance(frames, list) else [])[:frame_limit]:
                 if not isinstance(fr, dict):
                     continue
                 fn = (
@@ -95,6 +108,34 @@ def _build_anr_prompt(
                 mod = fr.get("module") or ""
                 lines.append(f"  - {fn}" + (f" [{mod}]" if mod else ""))
         lines.append("")
+    lines.extend([
+        "## 线程侧必须核对",
+        "- 顶层帧只说明主线程卡在哪里。看门狗、主线程超时、SIGKILL 的 wall-clock 耗尽，"
+        "原因可以是其它线程过多或线程池被扩满，不要求和顶层符号有调用边。",
+        "- 必须用上面的线程数量、重复栈，以及 ThreadPool、expand_pool、work_thread、"
+        "pthread、std::thread 判断当前代码库的线程侧。",
+        "- 停在条件变量、消息循环或 TimedWait 上的函数，不要因为被定位到就修改等待本身。",
+        "- 线程创建、扩池、线程入口在当前代码库有函数体，且创建点没有上限或和日志中的"
+        "重复栈对得上时，可以列入必改。",
+        "- 创建点已有收紧上限，且重复栈只是正常空闲工人时，写明线程侧没有缺陷，"
+        "不要为了产出补丁设置 propose_fix。"
+        "一百以上的 max，或一次 submit 按积压条数扩容，不算收紧上限。",
+        "- 本轮没有创建或扩池函数体时，用 context_requests 继续要这些符号，"
+        "不要改等待函数，也不要因为顶层符号不在当前仓库就结束。",
+        "- 栈上出现 expand_pool 或 work_thread 时，下一轮还要取决定扩容数量的函数"
+        "（如 ThreadPool::submit）和设置 min/max 的构造处，不能只读 expand_pool。",
+        "- 要类声明时用 context_requests 的 class，或 read_file 指定头文件；"
+        "不要把类名写成 field。",
+        "- iOS 看门狗且主线程卡在 dispatch_sync 时，用 grep 搜 "
+        "`dispatch_sync(dispatch_get_main_queue`。搜到的函数可以列入必改。",
+        "- 领域知识点名的文件和函数，必须先 read_file 或 function 取回正文再改。"
+        "整文件在函数中部被截断时，下一轮用 line_number 和 line_end 只补缺失函数，不要再读整文件。"
+        "正文已在上下文里时，最终回答必须把这些函数写入「需要修改的函数（必改）」，"
+        "给出完整函数，并设置 next_action.kind 为 propose_fix。"
+        "采样栈没有闭合等待环，不能当作不改的理由。"
+        "知识写明不要改的等待函数，不要列入必改。",
+        "",
+    ])
 
     anr_sec = ""
     if isinstance(anr_diagnosis, dict):
@@ -131,7 +172,7 @@ def _build_anr_prompt(
     ])
     agent_loop = str((problem or {}).get("agent_loop") or "single").strip()
     if agent_loop == "context_loop":
-        from services.context_loop_contract import (
+        from core.context.context_loop_contract import (
             build_round0_must_provide_lines,
             build_round0_output_format_lines,
         )
@@ -162,7 +203,7 @@ def _anr_domain_knowledge_section(
     if isinstance(problem, dict) and problem.get("enable_domain_knowledge", True) is False:
         return ""
     try:
-        from knowledge_plane import retrieve_knowledge
+        from core.knowledge_plane import retrieve_knowledge
     except Exception:
         return ""
     explicit = None
@@ -236,7 +277,7 @@ class AnrFreezeAnalysisWorkflow(BaseWorkflow):
         store = getattr(context, "evidence", None)
         if store is None:
             return
-        from services.evidence_ingest import ingest_diagnosis, ingest_parse, ingest_symbolize
+        from core.context.evidence_ingest import ingest_diagnosis, ingest_parse, ingest_symbolize
 
         ingest_parse(store, kwargs.get("parse_result"))
         ingest_symbolize(store, kwargs.get("resolved"), kwargs.get("memory_maps"))
@@ -438,7 +479,7 @@ class AnrFreezeAnalysisWorkflow(BaseWorkflow):
                 problem=problem,
             )
 
-            if isinstance(problem, dict) and problem.get("_runtime_owned_context_loop"):
+            if isinstance(problem, dict) and runtime_owns_context_loop(problem):
                 self._ingest_anr_evidence(
                     context,
                     parse_result=parse_result,

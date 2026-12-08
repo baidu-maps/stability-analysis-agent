@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from tool_system.agent_runtime import AgentRuntime
-from tool_system.llm.llm_adapter import LLMAdapterFactory, ReplayLLMAdapter
+from core.orchestration.agent_runtime import AgentRuntime
+from core.orchestration.llm.llm_adapter import LLMAdapterFactory, ReplayLLMAdapter
 
 
 class EngineHarnessTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class EngineHarnessTests(unittest.TestCase):
         traces = []
         class Executor:
             def create_run_trace(self, *, engine=None, problem=None):
-                from tool_system.runtime import RunTrace
+                from core.orchestration.runtime import RunTrace
                 self.last_run_trace = RunTrace(engine=engine)
                 traces.append(self.last_run_trace)
             def execute_workflow(self, workflow, problem):

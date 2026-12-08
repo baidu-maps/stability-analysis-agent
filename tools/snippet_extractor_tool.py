@@ -13,8 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
-from services.code_locator import CodeLocatorService, LocatorConfig
+from core.actions.tool import BaseTool, ToolDefinition
+from core.services.code_locator import CodeLocatorService, LocatorConfig
 
 try:
     from tree_sitter_languages import get_parser as _ts_get_parser

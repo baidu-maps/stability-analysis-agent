@@ -14,13 +14,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from rag.case_writer import (
+from core.rag.case_writer import (
     build_case_record_from_report,
     commit_case_record,
     commit_from_report_dir,
     write_commit_audit,
 )
-from rag.vector_store_config import VectorStoreHandle, VectorStoreNotImplementedError, get_vector_store, normalize_vector_db_config
+from core.rag.vector_store_config import VectorStoreHandle, VectorStoreNotImplementedError, get_vector_store, normalize_vector_db_config
 
 
 def _write_eligible_report(report_dir: Path) -> None:
@@ -128,7 +128,7 @@ class CaseWriterTests(unittest.TestCase):
                 local_path=str(Path(tmp) / "vector_db"),
                 analyzer=mock.Mock(add_pattern=mock.Mock(return_value=True), add_evidence=mock.Mock()),
             )
-            with mock.patch("rag.case_writer.get_vector_store", return_value=fake_store):
+            with mock.patch("core.rag.case_writer.get_vector_store", return_value=fake_store):
                 result = commit_from_report_dir(report_dir, vector_db_path=str(Path(tmp) / "vector_db"))
             self.assertTrue(result["ok"])
             self.assertIn("pattern_id", result)

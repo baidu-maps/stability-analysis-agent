@@ -186,12 +186,175 @@ def parse_threads_android_harmony_tid(
     return threads, thread_count_total_val, crash_backtrace_count, total_frames
 
 
+_IOS_SAME_STACK_RE = re.compile(
+    r"^Thread\s+(\d+)\s+Stack Frames Same as Thread-(\d+):\s*$",
+    re.IGNORECASE,
+)
+_IOS_UNIQUE_STACK_RE = re.compile(
+    r"^Thread\s+(\d+)\s*(?:Crashed)?:\s*$",
+    re.IGNORECASE,
+)
+_IOS_BACKGROUND_SYSTEM_MODULES = (
+    "libsystem_",
+    "libdispatch",
+    "libobjc",
+    "CoreFoundation",
+    "UIKit",
+    "QuartzCore",
+    "GraphicsServices",
+    "dyld",
+)
+
+
+def _ios_keep_background_stacks(content: str) -> bool:
+    """看门狗或主线程超时时，其它线程也要进入分析。"""
+    lowered = content.lower()
+    return "watchdog" in lowered or "exhausted real" in lowered
+
+
+def _ios_same_stack_counts(content: str) -> dict:
+    """统计相同栈条数。Same as 按链追到有独立栈的线程。"""
+    parent: dict = {}
+    for line in content.splitlines():
+        match = _IOS_SAME_STACK_RE.match(line.strip())
+        if not match:
+            continue
+        parent[int(match.group(1))] = int(match.group(2))
+
+    def root(index: int) -> int:
+        seen = set()
+        while index in parent and index not in seen:
+            seen.add(index)
+            index = parent[index]
+        return index
+
+    counts: dict = {}
+    for source in parent:
+        target = root(source)
+        counts[target] = counts.get(target, 0) + 1
+    return counts
+
+
+def _ios_unique_stack_blocks(content: str) -> List[Tuple[int, str, int]]:
+    """切出带独立栈的 Thread N 块，不含 Same as 占位行。"""
+    lines = content.splitlines()
+    headers: List[Tuple[int, int]] = []
+    for index, line in enumerate(lines):
+        if _IOS_SAME_STACK_RE.match(line.strip()):
+            continue
+        match = _IOS_UNIQUE_STACK_RE.match(line.strip())
+        if match:
+            headers.append((index, int(match.group(1))))
+    blocks: List[Tuple[int, str, int]] = []
+    for position, (index, thread_index) in enumerate(headers):
+        end = headers[position + 1][0] if position + 1 < len(headers) else len(lines)
+        for cursor in range(index + 1, end):
+            stripped = lines[cursor].strip()
+            if _IOS_SAME_STACK_RE.match(stripped):
+                end = cursor
+                break
+            if re.match(r"^Thread\s+\d+\s+crashed with\b", stripped, re.IGNORECASE):
+                end = cursor
+                break
+            if stripped.startswith("Binary Images:"):
+                end = cursor
+                break
+        blocks.append((thread_index, "\n".join(lines[index:end]), index + 1))
+    return blocks
+
+
+def _ios_business_signature(frames: list) -> str:
+    """用前几个非系统帧做栈去重签名。"""
+    names: List[str] = []
+    for frame in frames:
+        module = str(getattr(frame, "module", "") or "")
+        if any(part in module for part in _IOS_BACKGROUND_SYSTEM_MODULES):
+            continue
+        func = str(getattr(frame, "function", "") or "").split("\t", 1)[0].strip()
+        if not func:
+            continue
+        names.append(func)
+        if len(names) >= 4:
+            break
+    if not names:
+        names = [
+            str(getattr(frame, "function", "") or "").split("\t", 1)[0].strip()
+            for frame in frames[:3]
+        ]
+    return " | ".join(item for item in names if item)
+
+
+def _ios_background_representatives(
+    content: str,
+    debug: bool,
+    opts: CrashParseOptions,
+    *,
+    crash_index: Optional[int],
+) -> List[ThreadStack]:
+    """每个不同的后台栈留一条，并带上相同栈的条数。"""
+    copies = _ios_same_stack_counts(content)
+    grouped: dict = {}
+    order: List[str] = []
+    frame_limit = max(1, int(opts.max_background_frames))
+    for thread_index, block, start_line in _ios_unique_stack_blocks(content):
+        if crash_index is not None and thread_index == crash_index:
+            continue
+        frames, _, _, _ = _extract_frames_for_crash_segment(
+            block, debug, 1, global_line_start=start_line,
+        )
+        if not frames:
+            continue
+        frames = frames[:frame_limit]
+        signature = _ios_business_signature(frames)
+        repeat = 1 + copies.get(thread_index, 0)
+        current = grouped.get(signature)
+        if current is None:
+            grouped[signature] = {
+                "thread_index": thread_index,
+                "frames": frames,
+                "repeat": repeat,
+                "signature": signature,
+            }
+            order.append(signature)
+            continue
+        current["repeat"] += repeat
+        if len(frames) > len(current["frames"]):
+            current["frames"] = frames
+            current["thread_index"] = thread_index
+    ranked = sorted(
+        (grouped[key] for key in order),
+        key=lambda item: (-int(item["repeat"]), int(item["thread_index"])),
+    )
+    chosen = list(ranked[:8])
+    seen = {item["signature"] for item in chosen}
+    for item in ranked:
+        if len(chosen) >= 12:
+            break
+        if item["signature"] in seen or "cybermedia::" not in item["signature"]:
+            continue
+        chosen.append(item)
+        seen.add(item["signature"])
+    picked: List[ThreadStack] = []
+    for item in chosen:
+        frames = item["frames"]
+        picked.append(ThreadStack(
+            tid=None,
+            name=f"same_stack_count={item['repeat']}",
+            thread_index=item["thread_index"],
+            is_crash_thread=False,
+            is_main_thread=False,
+            frames=frames,
+            **_thread_layer_summary(frames),
+        ))
+    return picked
+
+
 def parse_threads_ios(
     content: str,
     debug: bool,
     opts: CrashParseOptions,
 ) -> ParseThreadsResult:
-    """Apple iOS：只解析 Crashed Thread（无该行时取 Thread 0）。
+    """Apple iOS：崩溃线程必解析；看门狗再保留其它线程的代表栈。
 
     ``Thread: 名字`` 的缩写栈会拆成多线程：第一个标题前的栈是崩溃线程。
     """
@@ -248,6 +411,18 @@ def parse_threads_ios(
             **_thread_layer_summary(stack_frames),
         )
     ]
+    if _ios_keep_background_stacks(content):
+        threads.extend(
+            _ios_background_representatives(
+                content,
+                debug,
+                opts,
+                crash_index=ios_thread_index,
+            )
+        )
+        copies = _ios_same_stack_counts(content).get(ios_thread_index or 0, 0)
+        if copies and not threads[0].name:
+            threads[0] = replace(threads[0], name=f"same_stack_count={1 + copies}")
     return threads, thread_count_total_val, crash_backtrace_count, len(stack_frames)
 
 

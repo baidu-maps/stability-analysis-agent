@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
-from services.code_locator import CodeLocatorService, LocatorConfig, SymbolLocator, LocatorContext
+from core.services.code_locator import CodeLocatorService, LocatorConfig, SymbolLocator, LocatorContext
 from tools.function_snippet_utils import (
     is_control_flow_source_line,
     is_plausible_function_signature,

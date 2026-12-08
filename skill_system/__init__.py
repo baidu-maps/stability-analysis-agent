@@ -1,53 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-Skill System 核心模块。
+"""Compatibility shim: skill_system.__init__ -> core.skill_system.__init__ (P2 core/adapters migration)."""
 
-对外提供：
-- Claude 风格 `SKILL.md` 解析
-- Skill 安装 / 卸载 / 发现 / 校验
-- Skill 到 Tool/Workflow 的注册桥接
-- Skill CLI 子命令
-"""
+from __future__ import annotations
 
-from .models import (
-    SkillBundle,
-    SkillExport,
-    SkillFrontmatter,
-    SkillInstallResult,
-    SkillPackageManifest,
-    SkillRunResult,
-    SkillSummary,
-)
-from .manager import SkillManager
-from .parser import (
-    load_skill_bundle,
-    parse_skill_directory,
-    parse_skill_markdown,
-    parse_skill_package_manifest,
-    parse_skill_frontmatter,
-    split_skill_frontmatter,
-)
-from .runtime import SkillRuntime
-from .templates import available_skill_presets, render_skill_scaffold, write_skill_scaffold
+from core.skill_system.__init__ import *  # noqa: F401,F403
 
-__all__ = [
-    "SkillBundle",
-    "SkillExport",
-    "SkillFrontmatter",
-    "SkillInstallResult",
-    "SkillPackageManifest",
-    "SkillRunResult",
-    "SkillSummary",
-    "SkillManager",
-    "SkillRuntime",
-    "available_skill_presets",
-    "load_skill_bundle",
-    "parse_skill_directory",
-    "parse_skill_markdown",
-    "parse_skill_package_manifest",
-    "parse_skill_frontmatter",
-    "split_skill_frontmatter",
-    "render_skill_scaffold",
-    "write_skill_scaffold",
-]
+_impl = __import__("core.skill_system.__init__", fromlist=["_"])
+
+
+def __getattr__(name):
+    """Forward any attribute (including underscore names) to the real module."""
+    return getattr(_impl, name)

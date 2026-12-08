@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.repair_pipeline import should_run_repair_pipeline
+from core.services.repair_pipeline import should_run_repair_pipeline
 
 
 class RepairPipelineGateTests(unittest.TestCase):

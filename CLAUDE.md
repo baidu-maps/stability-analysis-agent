@@ -145,17 +145,12 @@ python3 cli/main.py \
 - `examples/` - Demo crash cases (mac / ios / multithread)
 - `test/` - Test suite
 
-### Prompt file generation (`round_0/06_ai_prompt.md`; do not change without explicit request)
+### Prompt file generation (`round_0/06_ai_prompt.md`)
 
-**Unless the user’s task or prompt explicitly asks to change it, do not modify how `round_0/06_ai_prompt.md` is built** (historically also referred to as `05_ai_prompt.md` / `05_ai_final_tip`). Keep the current assembly logic; do not inject new sections or extra content into this file from new tools, sidecar reports, or ad-hoc prompt appendices—except via each diagnosis module’s existing `prompt_section_zh` injection path already wired in `_build_prompt_final_tip`.
+`_build_prompt_final_tip()` in `workflows/crash_analysis_workflow.py` assembles the prompt; CLI writes `result["final_tip"]` as `round_0/06_ai_prompt.md`. New sections may be added here when a feature needs to tell the model about a new context request type or evidence field.
 
-- **Producer**: `workflows/crash_analysis_workflow.py` → `_build_prompt_final_tip()`; CLI writes `result["final_tip"]` via `cli/main.py` → `_write_cli_report()` as `round_0/06_ai_prompt.md`.
-- **Inputs today**: structured content from parse / symbolize / code context (`01` / `03` / `04b`) using the existing section order and wording in `_build_prompt_final_tip`.
-- **Optional merge into prompt**: only `memory_context` from `05_memory_context.json` when non-empty and `--include-memory-in-05` (from `vector_memory_retriever`). If empty / flag off, do not add a “规则与经验模式参考” block.
-- **Do not merge into prompt skeleton**: `04b2_code_location_trace.json`、LangGraph `repo_search_results`，或其它调试旁路；`04c`/`04d`/`04e` 仅通过各自 `prompt_section_zh` 注入。
-- **Sidecar artifacts**（`04b2` / `04c` / `04d` / `04e` 等）仅供调试与二次消费；不得默认 alter 提示词骨架。
-
-When adding features (new tools, RAG, repo search, LangGraph nodes), wire them to separate report files or state/TOOL_OUTPUT—not into the prompt file—unless the user clearly asks to change its structure or contents.
+- **Producer**: `workflows/crash_analysis_workflow.py` -> `_build_prompt_final_tip()`; CLI writes `result["final_tip"]` via `cli/main.py` -> `_write_cli_report()`.
+- **Sidecar artifacts** (`04b2` / `04c` / `04d` / `04e`) stay debug-only unless a section is explicitly wired into the prompt.
 
 ### Configuration
 - `configs/agent_config.local.example.json` - LLM provider template (no keys, safe to commit)

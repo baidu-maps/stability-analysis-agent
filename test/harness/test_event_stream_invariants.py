@@ -1,6 +1,6 @@
 import unittest
 
-from tool_system.runtime import RunTrace
+from core.orchestration.runtime import RunTrace
 
 
 class EventStreamInvariantTests(unittest.TestCase):

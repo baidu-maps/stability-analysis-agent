@@ -6,17 +6,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from services.agent_output_parser import parse_agent_decision
-from services.stage_artifacts import (
+from core.reasoning.agent_output_parser import parse_agent_decision
+from core.output.stage_artifacts import (
     hydrate_problem_from_artifact,
     load_analyze_artifact,
     load_analyze_round_artifact,
     save_analyze_artifact,
     save_analyze_round_artifact,
 )
-from tool_system.agent_runtime import AgentRuntime
+from core.orchestration.agent_runtime import AgentRuntime
 from workflows.crash_analysis_workflow import GenericCrashAnalyzeWorkflow
-from tool_system.workflow import WorkflowContext
+from core.orchestration.workflow import WorkflowContext
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "reports"
@@ -30,7 +30,8 @@ class CheckpointReplayTests(unittest.TestCase):
             path = save_analyze_artifact(root, payload)
             loaded = load_analyze_artifact(root)
             self.assertEqual(path.resolve(), (root / "artifacts" / "stage_analyze_result.json").resolve())
-            self.assertEqual(loaded, payload)
+            self.assertEqual({k: v for k, v in loaded.items() if k in payload}, payload)
+            self.assertEqual(loaded.get("artifact_type"), "stage_result")
 
     def test_analyze_round_artifact_uses_schema_v2(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -106,7 +107,9 @@ class CheckpointReplayTests(unittest.TestCase):
             }
         )
         parsed = parse_agent_decision(text)
-        self.assertTrue(parsed["degraded"])
+        # 单条非法请求只进 invalid 列表，不让整轮降级；但无有效请求时不能继续拉取。
+        self.assertFalse(parsed["degraded"])
+        self.assertEqual(len(parsed["invalid_context_requests"]), 1)
         self.assertFalse(parsed["agent_can_fetch_more"])
 
 

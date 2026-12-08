@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../.
 from tools.crash_diagnosis.core import run_crash_diagnosis
 from tools.crash_diagnosis.evidence_compass import build_evidence_compass
 from tools.disassembly_tool import DisassemblyContext, DisassemblyInstruction, DisassemblyTool
-from rag.deterministic_analyzer import DeterministicAnalyzer
+from core.rag.deterministic_analyzer import DeterministicAnalyzer
 
 
 class TestEvidenceCompass(unittest.TestCase):

@@ -4,10 +4,10 @@ import time
 import unittest
 from pathlib import Path
 
-from services.policy import PolicyEngine
-from tool_system.runtime import RunTrace
-from tool_system.tool import BaseTool, ToolDefinition
-from tool_system.tool_gateway import ToolExecutionGateway
+from core.actions.policy import PolicyEngine
+from core.orchestration.runtime import RunTrace, CancellationToken
+from core.actions.tool import BaseTool, ToolDefinition
+from core.actions.tool_gateway import ToolExecutionGateway
 
 
 class SlowTool(BaseTool):
@@ -124,6 +124,109 @@ class ToolGatewayTests(unittest.TestCase):
         gateway.execute("cheap_tool", CheapTool(), {})
         success = next(evt for evt in trace.events if evt.get("event") == "tool.success")
         self.assertEqual(success.get("cost_class"), "medium")
+
+    def test_streaming_tool_receives_cancellation_token(self):
+        seen = {}
+
+        class CooperativeStreamTool(BaseTool):
+            @property
+            def definition(self) -> ToolDefinition:
+                return ToolDefinition(
+                    name="cooperative_stream_tool",
+                    description="cooperative",
+                    input_schema={"type": "object"},
+                    output_schema={"type": "object"},
+                    category="test",
+                    timeout_sec=0.1,
+                    timeout_enforcement="best_effort",
+                )
+
+            def execute(self, input_data):
+                return {"ok": True}
+
+            def execute_stream(self, input_data):
+                token = input_data.get("_cancellation")
+                seen["token"] = token
+                seen["deadline"] = input_data.get("_deadline_sec")
+                yield "first"
+
+        gateway = ToolExecutionGateway(trace=RunTrace("cooperative-stream"))
+        out = list(gateway.execute_stream("cooperative_stream_tool", CooperativeStreamTool(), {}))
+        self.assertEqual(out, ["first"])
+        self.assertTrue(isinstance(seen["token"], CancellationToken))
+        self.assertEqual(seen["deadline"], 0.1)
+
+    def test_cancelled_streaming_tool_stops_early(self):
+        chunks = []
+
+        class CancelledStreamTool(BaseTool):
+            @property
+            def definition(self) -> ToolDefinition:
+                return ToolDefinition(
+                    name="cancelled_stream_tool",
+                    description="cancelled",
+                    input_schema={"type": "object"},
+                    output_schema={"type": "object"},
+                    category="test",
+                )
+
+            def execute(self, input_data):
+                return {"ok": True}
+
+            def execute_stream(self, input_data):
+                token = input_data.get("_cancellation")
+                yield "a"
+                token.cancel()
+                yield "b"
+
+        gateway = ToolExecutionGateway(trace=RunTrace("cancelled-stream"))
+        generator = gateway.execute_stream("cancelled_stream_tool", CancelledStreamTool(), {})
+        chunks.append(next(generator))
+        with self.assertRaises(Exception) as ctx:
+            next(generator)
+        self.assertEqual(chunks, ["a"])
+        self.assertEqual(str(ctx.exception), "tool cancelled via cancellation token")
+
+    def test_cancellation_token_expiry_raises(self):
+        token = CancellationToken(deadline_sec=0.01)
+        time.sleep(0.02)
+        self.assertTrue(token.expired)
+        with self.assertRaises(Exception) as ctx:
+            token.raise_if_cancelled()
+        self.assertIn("deadline", str(ctx.exception))
+
+    def test_extra_tool_call_receives_default_token_without_crashing(self):
+        seen = {}
+
+        class TokenAwareTool(BaseTool):
+            @property
+            def definition(self) -> ToolDefinition:
+                return ToolDefinition(
+                    name="token_aware_tool",
+                    description="token aware",
+                    input_schema={"type": "object"},
+                    output_schema={"type": "object"},
+                    category="test",
+                )
+
+            def execute(self, input_data):
+                seen["has_token"] = "_cancellation" in input_data
+                seen["token"] = input_data.get("_cancellation")
+                return {"ok": True}
+
+        gateway = ToolExecutionGateway(trace=RunTrace("token-default"))
+        gateway.execute("token_aware_tool", TokenAwareTool(), {})
+        self.assertTrue(seen["has_token"])
+        self.assertIsInstance(seen["token"], CancellationToken)
+
+    def test_timeout_error_marks_timed_out_in_trace(self):
+        trace = RunTrace("timeout-mark")
+        gateway = ToolExecutionGateway(trace=trace)
+        with self.assertRaises(TimeoutError):
+            gateway.execute("slow_tool", SlowTool(), {})
+        failed = next(evt for evt in trace.events if evt.get("event") == "tool.failed")
+        self.assertTrue(failed.get("timed_out"))
+        self.assertEqual(failed.get("timeout_enforcement"), "best_effort")
 
 
 if __name__ == "__main__":

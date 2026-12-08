@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from skill_system import SkillManager, SkillRuntime, load_skill_bundle, write_skill_scaffold
+from core.skill_system import SkillManager, SkillRuntime, load_skill_bundle, write_skill_scaffold
 
 
 class TestSkillSystem(unittest.TestCase):
@@ -167,7 +167,7 @@ Execute the workflow.
 
     def test_bug_platform_fetcher_preset_is_generic_template(self):
         """`bug-platform-fetcher` 预设只生成空骨架，不依赖任何具体平台 API。"""
-        from skill_system.templates import available_skill_presets
+        from core.skill_system.templates import available_skill_presets
 
         presets = available_skill_presets()
         self.assertIn("bug-platform-fetcher", presets)

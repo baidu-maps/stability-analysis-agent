@@ -5,14 +5,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from services.code_fixer import FixResult
-from services.repair_actions import (
+from core.services.code_fixer import FixResult
+from core.actions.repair_actions import (
     RepairActionDeps,
     _apply_patch_handler,
     changed_files_from_applied_result,
 )
-from tool_system.runtime import RunTrace, RuntimeBudget
-from services.safety_verification import SafetyContext, SafetyVerificationRunner
+from core.orchestration.runtime import RunTrace, RuntimeBudget
+from core.evaluation.safety_verification import SafetyContext, SafetyVerificationRunner
 
 
 class ChangedFilesFromAppliedTests(unittest.TestCase):
@@ -107,7 +107,7 @@ class ChangedFilesFromAppliedTests(unittest.TestCase):
                 trace=trace,
             )
             with patch(
-                "services.repair_actions.CodeFixer.generate_and_apply",
+                "core.actions.repair_actions.CodeFixer.generate_and_apply",
                 _fake_generate,
             ):
                 result = _apply_patch_handler(deps, {"code_roots": [tmp], "report_dir": tmp})

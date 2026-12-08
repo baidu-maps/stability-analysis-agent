@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.git_worktree_manager import (
+from core.services.git_worktree_manager import (
     map_original_path,
     map_result_paths,
     prepare_isolated_workspace,

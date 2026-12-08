@@ -2,11 +2,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.action_failures import normalize_action_result
-from services.context_compactor import ContextCompactor
-from services.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry, CallableContextResolver
-from services.file_context_tracker import FileContextTracker
-from tool_system.runtime import RuntimeState
+from core.actions.action_failures import normalize_action_result
+from core.context.context_compactor import ContextCompactor
+from core.context.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry, CallableContextResolver
+from core.memory.file_context_tracker import FileContextTracker
+from core.orchestration.runtime import RuntimeState
 
 
 class ClineAlignmentTests(unittest.TestCase):

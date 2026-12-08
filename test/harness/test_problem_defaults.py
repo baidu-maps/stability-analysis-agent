@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.context_engine import resolve_agent_loop, resolve_max_agent_rounds
+from core.context.context_engine import resolve_agent_loop, resolve_max_agent_rounds
 
 
 class ProblemDefaultsTests(unittest.TestCase):

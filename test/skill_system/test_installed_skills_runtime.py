@@ -14,8 +14,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from skill_system.manager import SkillManager
-from tool_system import ToolAndWorkflowRegistry, register_all_tools_and_workflows
+from core.skill_system.manager import SkillManager
+from core.orchestration import ToolAndWorkflowRegistry, register_all_tools_and_workflows
 
 
 def _write_prompt_skill(root: Path, name: str) -> Path:

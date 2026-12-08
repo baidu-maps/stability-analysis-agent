@@ -15,10 +15,11 @@ import logging
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
+from core.actions.tool import BaseTool, ToolDefinition
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ class SymbolCallsiteFinderTool(BaseTool):
                     "symbol_name": {"type": "string", "description": "函数名（可选；为空时可从 resolved_stack 推断）"},
                     "resolved_stack": {"type": "string", "description": "add2line 结果 JSON（可选，用于自动推断 symbol）"},
                     "code_roots": {"type": "array", "description": "代码根目录列表"},
+                    "timeout_sec": {"type": "number", "description": "搜索总预算秒数，默认 10，最多 60"},
                     "max_results": {"type": "integer", "description": "最大返回调用点条数（默认 300）"},
                 },
                 "required": ["code_roots"],
@@ -153,29 +155,40 @@ class SymbolCallsiteFinderTool(BaseTool):
         )
         return bool(pat.search(ln))
 
-    def _scan_via_rg(self, symbol_name: str, code_roots: List[str], max_results: int) -> List[Dict[str, Any]]:
+    def _scan_via_rg(self, symbol_name: str, code_roots: List[str], max_results: int,
+                     deadline: float, diagnostics: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
         if not SymbolCallsiteFinderTool._rg_available:
-            return []
+            return None
         cmd = [
             "rg",
-            "-n",
+            "-n", "--with-filename", "--max-filesize", "1M",
+            "--max-count", str(max_results),
             "--no-heading",
             "--color",
             "never",
             "--glob",
             "*.{c,cc,cpp,cxx,h,hpp,hxx,m,mm}",
-            rf"\b{re.escape(symbol_name)}\s*\(",
+            *[arg for d in sorted(self.default_exclude_dirs) for arg in ("--glob", f"!{d}/")],
+            "--", rf"\b{re.escape(symbol_name)}\s*\(",
             *code_roots,
         ]
         try:
-            proc = subprocess.run(cmd, check=False, capture_output=True, text=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                diagnostics["status"] = "budget_exhausted"
+                return []
+            proc = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            diagnostics["status"] = "timeout"
+            return []
         except Exception as exc:
             logger.debug("symbol_callsite_finder: rg 调用异常: %s", exc)
-            SymbolCallsiteFinderTool._rg_available = False
-            return []
+            diagnostics["status"] = "unavailable"
+            return None
 
         if proc.returncode not in (0, 1):
             logger.warning("symbol_callsite_finder: rg 返回异常 code=%s", proc.returncode)
+            diagnostics["status"] = "backend_error"
             return []
 
         rows: List[Dict[str, Any]] = []
@@ -201,11 +214,15 @@ class SymbolCallsiteFinderTool(BaseTool):
             )
         return rows
 
-    def _scan_via_python_walk(self, symbol_name: str, code_roots: List[str], max_results: int) -> List[Dict[str, Any]]:
+    def _scan_via_python_walk(self, symbol_name: str, code_roots: List[str], max_results: int,
+                              deadline: float, diagnostics: Dict[str, Any]) -> List[Dict[str, Any]]:
         pat = re.compile(rf"\b{re.escape(symbol_name)}\s*\(")
         rows: List[Dict[str, Any]] = []
         for root in code_roots:
             for dirpath, dirnames, filenames in os.walk(root):
+                if time.monotonic() >= deadline:
+                    diagnostics["status"] = "budget_exhausted"
+                    return rows
                 dirnames[:] = [d for d in dirnames if d not in self.default_exclude_dirs and not d.startswith(".")]
                 for fn in filenames:
                     if len(rows) >= max_results:
@@ -215,6 +232,11 @@ class SymbolCallsiteFinderTool(BaseTool):
                         continue
                     fp = os.path.join(dirpath, fn)
                     try:
+                        if time.monotonic() >= deadline:
+                            diagnostics["status"] = "budget_exhausted"
+                            return rows
+                        if os.path.getsize(fp) > 1024 * 1024:
+                            continue
                         with open(fp, "r", encoding="utf-8", errors="ignore") as f:
                             for idx, ln in enumerate(f, start=1):
                                 if not pat.search(ln):
@@ -257,9 +279,13 @@ class SymbolCallsiteFinderTool(BaseTool):
             max_results = 300
         max_results = max(20, min(max_results, 5000))
 
-        candidates = self._scan_via_rg(symbol_name, code_roots, max_results=max_results)
-        if not candidates:
-            candidates = self._scan_via_python_walk(symbol_name, code_roots, max_results=max_results)
+        timeout = max(0.01, min(float(input_data.get("timeout_sec", 10)), 60.0))
+        deadline = time.monotonic() + timeout
+        diagnostics = {"status": "complete"}
+        candidates = self._scan_via_rg(symbol_name, code_roots, max_results, deadline, diagnostics)
+        if candidates is None:
+            diagnostics["status"] = "complete"
+            candidates = self._scan_via_python_walk(symbol_name, code_roots, max_results, deadline, diagnostics)
         files: List[str] = []
         seen = set()
         for it in candidates:
@@ -274,6 +300,7 @@ class SymbolCallsiteFinderTool(BaseTool):
             "callsite_candidates": candidates,
             "candidate_files": files,
             "stats": {
+                **diagnostics,
                 "roots_count": len(code_roots),
                 "candidate_count": len(candidates),
                 "file_count": len(files),

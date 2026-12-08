@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.evidence_contract import evaluate_source_identity
+from core.evaluation.evidence_contract import evaluate_source_identity
 
 
 class SourceIdentityContractTests(unittest.TestCase):

@@ -25,7 +25,7 @@ def _prefs_path() -> Path:
 
 
 def _default_prefs() -> Dict[str, Any]:
-    from rag.vector_store_config import _default_vector_db_config
+    from core.rag.vector_store_config import _default_vector_db_config
 
     return {
         "workspace": dict(DEFAULT_DEMO),
@@ -66,7 +66,7 @@ def load_web_preferences() -> Dict[str, Any]:
     if isinstance(disabled, list):
         base["disabled_skills"] = [str(x).strip() for x in disabled if str(x).strip()]
     if isinstance(data.get("vector_db"), dict):
-        from rag.vector_store_config import normalize_vector_db_config
+        from core.rag.vector_store_config import normalize_vector_db_config
 
         base["vector_db"] = normalize_vector_db_config(data.get("vector_db"))
     if isinstance(data.get("knowledge_plane"), dict):
@@ -94,7 +94,7 @@ def save_web_preferences(payload: Dict[str, Any]) -> Dict[str, Any]:
     if "disabled_skills" in payload and isinstance(payload["disabled_skills"], list):
         current["disabled_skills"] = [str(x).strip() for x in payload["disabled_skills"] if str(x).strip()]
     if isinstance(payload.get("vector_db"), dict):
-        from rag.vector_store_config import normalize_vector_db_config
+        from core.rag.vector_store_config import normalize_vector_db_config
 
         current["vector_db"] = normalize_vector_db_config(
             {**(current.get("vector_db") or {}), **payload["vector_db"]}

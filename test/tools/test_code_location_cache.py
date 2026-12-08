@@ -12,7 +12,7 @@ from pathlib import Path
 project_root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(project_root))
 
-from services import code_location_cache as clc
+from core.services import code_location_cache as clc
 
 
 class CodeLocationCacheTests(unittest.TestCase):

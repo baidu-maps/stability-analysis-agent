@@ -353,8 +353,8 @@ class TestBuildPromptFinalTip(unittest.TestCase):
         self.assertNotIn("## 可疑代码片段", text)
         self.assertNotIn("可疑崩溃代码行", text)
         self.assertNotIn("#include", text)
-        self.assertIn("## 崩溃点定位", text)
-        self.assertIn("结论：未精确定位到 file:line 级崩溃行", text)
+        self.assertIn("## 崩溃摘要", text)
+        self.assertIn("崩溃点定位信息有限", text)
         self.assertNotIn("启发式展示，不是指令级精确崩溃位置。", text)
         self.assertNotIn("自栈顶向下优先", text)
 
@@ -394,11 +394,11 @@ class TestBuildPromptFinalTip(unittest.TestCase):
         text = wf._build_prompt_final_tip({}, resolved, code_ctx, problem={})
         self.assertNotIn("- crash_line_number:", text)
         self.assertNotIn("crash_location_source:", text)
-        self.assertIn("## 崩溃点定位", text)
+        self.assertIn("## 崩溃摘要", text)
         self.assertIn("/tmp/Crash.cpp:42", text)
         self.assertIn("*ptr = 0;", text)
-        self.assertIn("结论：崩溃点已通过符号化堆栈关联到具体源码行", text)
-        self.assertIn("日志崩溃线程上的崩溃位置:", text)
+        self.assertIn("Crash::hit() (/tmp/Crash.cpp:42)", text)
+        self.assertIn("根据日志中堆栈顺序解析的函数/帧语义列表", text)
         self.assertIn("void Crash::hit()", text)
         self.assertNotIn("## 可疑代码片段", text)
         self.assertNotIn("日志崩溃线程栈业务库帧", text)
@@ -439,12 +439,9 @@ class TestBuildPromptFinalTip(unittest.TestCase):
         }
         wf = iOSCrashAnalyzeWorkflow()
         text = wf._build_prompt_final_tip({}, resolved, code_ctx, problem={})
-        self.assertIn("- 崩溃点信息：", text)
-        self.assertIn("  - 崩溃函数: void Crash::hit()", text)
-        self.assertIn("  - 崩溃位置: /tmp/Crash.cpp:42", text)
-        self.assertIn("  - 崩溃位置对应代码: `*ptr = 0;`", text)
-        self.assertIn("  - 定位说明:", text)
-        self.assertIn("  - 定位置信度: 低（勿单独作为改码依据）", text)
+        self.assertIn("## 崩溃摘要", text)
+        self.assertIn("Crash::hit() (/tmp/Crash.cpp:42)", text)
+        self.assertIn("*ptr = 0;", text)
         self.assertNotIn("## 崩溃点定位", text)
         self.assertNotIn("可疑单行", text)
 
@@ -684,6 +681,52 @@ class TestBuildPromptFinalTip(unittest.TestCase):
         self.assertIn("主根因", text)
         self.assertIn("多假说分级", text)
         self.assertIn("带 `// ...` /「其他成员」占位的 class/struct 骨架", text)
+        self.assertIn("崩溃函数必须列入「需要修改的函数（必改）」", text)
+
+    def test_unlocated_crash_symbol_is_not_a_required_edit(self):
+        """前端崩溃点无源码时不可改；调用链上已定位的 native 函数可以改。"""
+        native_id = "func|/tmp/player.cpp|void Player::read_thread()"
+        code_ctx = {
+            "crash_summary": {
+                "node_id": "",
+                "error_type": "SIGKILL",
+                "analysis_entry_function": "-[FeedDict objectForKey:]",
+            },
+            "graph": {
+                "nodes": [
+                    {
+                        "id": native_id,
+                        "type": "function",
+                        "signature": "void Player::read_thread()",
+                        "file": "/tmp/player.cpp",
+                        "snippet": [
+                            "void Player::read_thread() {",
+                            "  wait();",
+                            "}",
+                        ],
+                    }
+                ],
+                "edges": [],
+                "stack_function_symbols": [
+                    {"function": "-[FeedDict objectForKey:]", "module": "App"},
+                    {"function": "Player::read_thread()", "module": "player"},
+                ],
+                "call_chain_from_add2line": [
+                    {"thread_id": "1", "is_crash_thread": True, "nodes": [native_id]},
+                ],
+            },
+        }
+        wf = iOSCrashAnalyzeWorkflow()
+        text = wf._build_prompt_final_tip({}, {"resolved_frames": []}, code_ctx, problem={})
+        self.assertIn("## 源码边界", text)
+        self.assertIn("`-[FeedDict objectForKey:]`", text)
+        self.assertIn("`void Player::read_thread()`", text)
+        self.assertIn("禁止列入「需要修改的函数（必改）」", text)
+        self.assertNotIn("崩溃函数必须列入「需要修改的函数（必改）」", text)
+        self.assertIn("顶层帧只是主线程卡住的位置", text)
+        self.assertIn("不要因为被定位到就修改等待本身", text)
+        self.assertIn("`ThreadPool::expand_pool`", text)
+        self.assertNotIn("没有调用/共享数据关系时，不要设置 propose_fix", text)
 
 
 class TestCodeContentProviderV2(unittest.TestCase):
@@ -796,24 +839,21 @@ class TestCodeContentProviderV2(unittest.TestCase):
         out = json.loads(p.code_content_provider(self.sample_add2line_json, str(self.code_root)))
 
         for key in [
-            "crash_summary",
             "graph",
             "diagnostics",
+            "location_trace",
         ]:
             self.assertIn(key, out)
 
         self.assertIn("nodes", out["graph"])
         self.assertEqual(out["diagnostics"]["code_parser_backend"], "regex")
-        cs = out["crash_summary"]
-        self.assertIn("crash_location", cs)
-        self.assertNotIn("analysis_entry", cs)
-        self.assertNotIn("crash_line_code", cs)
-        self.assertNotIn("node_id", cs)
-        loc = cs["crash_location"]
-        self.assertIn("location_type", loc)
-        # 无崩溃线程元数据时为弱归因，03 仅保留 location_type
-        self.assertNotIn("node_id", loc)
-        self.assertNotIn("line", loc)
+        trace = out["location_trace"]
+        self.assertIn("steps", trace)
+        locate_steps = [
+            step for step in trace["steps"] if step.get("kind") == "find_source_file"
+        ]
+        self.assertTrue(locate_steps)
+        self.assertTrue(all(step.get("success") for step in locate_steps))
 
     def test_extract_shared_vars_skips_cpp_type_names(self):
         """std::string 等类型名不得作为共享变量候选。"""

@@ -9,17 +9,17 @@ from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from rag.memory_retriever import collect_memory_context, render_memory_context
-from services.context_loop_contract import assemble_loop_prompt
-from services.context_engine import resolve_agent_loop, resolve_max_agent_rounds
-from services.context_request_contract import (
+from core.rag.memory_retriever import collect_memory_context, render_memory_context
+from core.context.context_loop_contract import assemble_loop_prompt
+from core.context.context_engine import resolve_agent_loop, resolve_max_agent_rounds
+from core.context.context_request_contract import (
     all_context_requests_blocked,
     attach_return_form_metadata,
     build_pre_round_add_res,
     format_context_resolution,
     parse_context_requests,
 )
-from services.context_source_resolver import CodeContextRequestResolver
+from core.context.context_source_resolver import CodeContextRequestResolver
 from tools.vector_memory_retriever_tool import VectorMemoryRetrieverTool
 from workflows.crash_analysis_workflow import BaseCrashAnalysisWorkflow, iOSCrashAnalyzeWorkflow
 
@@ -47,7 +47,7 @@ class TestMemoryRetriever(unittest.TestCase):
         self.assertTrue(out.get("vector_db_readonly"))
 
     def test_retrieve_patterns_readonly_skips_usage_update(self):
-        from rag.vector_database_integration import StabilityMemorySystem
+        from core.rag.vector_database_integration import StabilityMemorySystem
 
         mem = object.__new__(StabilityMemorySystem)
         mem.meta_store = MagicMock()
@@ -72,7 +72,7 @@ class TestMemoryRetriever(unittest.TestCase):
         """向量库只做案例召回：Pack 分片与部署方声明的来源都不进入相似检索。"""
         from unittest.mock import patch
 
-        import rag.memory_retriever as mr
+        import core.rag.memory_retriever as mr
 
         analyzer = MagicMock()
         analyzer.match_rules.return_value = []

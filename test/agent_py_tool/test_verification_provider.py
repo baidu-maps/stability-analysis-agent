@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.verification import (
+from core.evaluation.verification import (
     CommandVerificationProvider,
     NoopVerificationProvider,
     VerificationRequest,
@@ -91,7 +91,7 @@ class VerificationProviderTest(unittest.TestCase):
             candidates = discover_verification_candidates(tmp)
             modes = {item.mode for item in candidates}
         self.assertIn("build", modes)
-        from services.verification import merge_preset_candidates
+        from core.evaluation.verification import merge_preset_candidates
 
         merged = merge_preset_candidates(tmp)
         self.assertGreaterEqual(len(merged), len(candidates))

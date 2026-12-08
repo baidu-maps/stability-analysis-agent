@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.code_fixer import (
+from core.services.code_fixer import (
     CodeFixer,
     _candidate_node_from_defined_source,
     _extract_required_function_names_from_analysis,
@@ -16,6 +16,7 @@ from services.code_fixer import (
     edit_allowed_by_prompt_complete_body,
     extract_analysis_file_hint_edits,
     extract_candidate_nodes,
+    promote_read_file_function_candidates,
 )
 from tools.fix_code_extractor_tool import FixCodeExtractorTool
 
@@ -154,6 +155,59 @@ class HeaderInlineCandidateTests(unittest.TestCase):
         )
         self.assertEqual(names, [])
 
+    def test_required_names_keep_objc_methods(self) -> None:
+        """必改清单里的 ObjC 方法要能进入候选，不能只认带括号的 C++ 签名。"""
+        names = _extract_required_function_names_from_analysis(
+            "#### 需要修改的函数（必改，解释本次崩溃）\n"
+            "- `ThreadPool::submit(const ThreadPoolTask& task_data)`\n"
+            "- `- (void)p_updateApplicationState`\n"
+            "- `- (NSDictionary *)debug_playInfoWith:(NSDictionary *)debugInfoDict`\n"
+        )
+        self.assertIn("ThreadPool::submit(const ThreadPoolTask& task_data)", names)
+        self.assertIn("- (void)p_updateApplicationState", names)
+        self.assertTrue(any("debug_playInfoWith:" in name for name in names))
+
+    def test_promote_objc_method_from_read_file(self) -> None:
+        """已读的 ObjC 方法在必改清单里时，补成可替换候选。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "DuMediaApplicationStateMgr.m"
+            source.write_text(
+                "- (void)p_updateApplicationState {\n"
+                "    if ([NSThread isMainThread]) {\n"
+                "        self.cachedApplicationState = 0;\n"
+                "    } else {\n"
+                "        dispatch_sync(dispatch_get_main_queue(), ^{\n"
+                "            self.cachedApplicationState = 0;\n"
+                "        });\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            analysis = (
+                "#### 需要修改的函数（必改，解释本次崩溃）\n"
+                "- `- (void)p_updateApplicationState`\n"
+            )
+            context = {"graph": {"nodes": []}}
+            session = {
+                "request_ledger": [
+                    {
+                        "type": "read_file",
+                        "status": "success",
+                        "file": str(source),
+                    }
+                ]
+            }
+            promoted = promote_read_file_function_candidates(
+                context,
+                analysis_text=analysis,
+                context_session=session,
+                code_roots=[str(root)],
+            )
+            self.assertEqual(len(promoted), 1)
+            self.assertIn("p_updateApplicationState", promoted[0]["signature"])
+            self.assertTrue(extract_candidate_nodes(context))
+
     def test_required_targets_prefer_cpp_over_header_stub(self) -> None:
         """同名 CreateDuplicate 时，即使头文件桩排在前面，也选 .cpp 实现。"""
         with tempfile.TemporaryDirectory() as tmp:
@@ -265,6 +319,144 @@ class HeaderInlineExtractionTests(unittest.TestCase):
 
 class HeaderInlineApplyTests(unittest.TestCase):
     """端到端落盘：头文件被修改，派生类 .cpp 不受影响。"""
+
+    def apply_edit(self, path, signature, replacement, nodes=()):
+        return CodeFixer().apply_fix_plan(
+            {"summary": "fix", "edits": [{"file": str(path), "function_signature": signature,
+                                          "replacement_code": replacement}]},
+            list(nodes), [str(path.parent)], backup_original_sources=False,
+        )
+
+    def test_qualified_then_missing_return_reuses_live_declaration(self):
+        source = ("// 非 ASCII 字节不能导致落点偏移\n"
+                  "class Cache {\r\npublic:\r\n\t[[nodiscard]]\r\n"
+                  "\tstd::shared_ptr<Entry>\r\n\tget() {return ptr; }\r\n};\r\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Cache.hpp"
+            path.write_bytes(source.encode())
+            expected = source
+            for spelling, old_body, new_body in [
+                ("std::shared_ptr<Entry> Cache::get()", "{return ptr; }", "{ return latest; }"),
+                ("get()", "{ return latest; }", "{ return cached; }"),
+            ]:
+                result = self.apply_edit(path, "Cache::get()", spelling + new_body)
+                self.assertTrue(result.success, result.to_dict())
+                expected = expected.replace(old_body, new_body)
+                self.assertEqual(path.read_bytes(), expected.encode())
+                self.assertIn("std::shared_ptr<Entry>", result.applied[0]["replaced_preview"])
+                self.assertNotIn("Cache::get", result.applied[0]["diff"])
+
+    def test_revision_on_previously_extra_qualified_definition(self):
+        source = "struct Cache { private: Box<Entry> Cache::get() { return ptr; } };"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Cache.h"
+            path.write_text(source)
+            result = self.apply_edit(path, "Cache::get()", "get() { return latest; }")
+            self.assertTrue(result.success, result.to_dict())
+            self.assertEqual(path.read_text(), source.replace("Cache::get", "get").replace("ptr", "latest"))
+
+    def test_qualified_target_selects_correct_span_even_if_snippet_is_identical(self):
+        source = ("struct A { int value() { return 1; } };\n"
+                  "struct B { int value() { return 1; } };\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Classes.h"
+            path.write_text(source)
+            # A stale name-only snippet points to A, with identical definition text.
+            nodes = [{"file": str(path), "signature": "int value()", "snippet_start_line": 1,
+                      "snippet": ["int value() { return 1; }"]}]
+            result = self.apply_edit(path, "B::value()", "value() { return 2; }", nodes)
+            self.assertTrue(result.success, result.to_dict())
+            self.assertEqual(path.read_text(), source.replace("struct B { int value() { return 1;",
+                                                              "struct B { int value() { return 2;"))
+
+    def test_preserves_cv_ref_overloads_and_trailing_return(self):
+        source = ("struct Query {\n"
+                  "  auto read(long x) & -> int { return 0; }\n"
+                  "  auto read(int x) & -> int { return 1; }\n"
+                  "  auto read(int x) const & noexcept(false) -> int { return 2; }\n"
+                  "  auto read(int x) && -> int { return 3; }\n};\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Query.hxx"
+            path.write_text(source)
+            result = self.apply_edit(path, "auto Query::read(int) const & noexcept(false) -> int",
+                                     "auto Query::read(\n int x\n) const& noexcept(false) -> int { return 9; }")
+            self.assertTrue(result.success, result.to_dict())
+            self.assertEqual(path.read_text(), source.replace("return 2;", "return 9;"))
+
+    def test_unsafe_replacements_do_not_write(self):
+        source = ("namespace left { struct A { long f(int x) const & {return x;} }; }\n"
+                  "namespace right { struct A { long f(int x) const & {return x;} }; }\n")
+        target = "long left::A::f(int x) const &"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "overloads.h"
+            path.write_text(source)
+            for sig, repl in [
+                (target, "right::A::f(int x) const & {return 1;}"),
+                (target, "f(long x) const & {return 1;}"),
+                (target, "f(int y) const & {return y;}"),
+                (target, "f(int x) && {return 1;}"),
+                (target, "double f(int x) const & {return 1;}"),
+                (target, "f(int x) const & {return 1;} int g() {return 0;}"),
+                ("left::A::f(short x) const &", "f(int x) const & {return 1;}"),
+                ("double left::A::f(int x) const &", "f(int x) const & {return 1;}"),
+                ("left::A::f(int x) const & noexcept(false)", "f(int x) const & {return 1;}"),
+                ("A::f(int x) const &", "f(int x) const & {return 1;}"),
+                ("int g()", "f(int x) const & {return 1;}"),
+            ]:
+                with self.subTest(sig=sig, repl=repl):
+                    result = self.apply_edit(path, sig, repl)
+                    self.assertFalse(result.success, result.to_dict())
+                    self.assertEqual(path.read_text(), source)
+                    self.assertNotIn("diff", result.applied[0])
+
+    def test_out_of_class_definition_and_overload_declaration_stay_qualified(self):
+        source = ("struct A { const T& get() const; T get(int x); };\n"
+                  "const T&\nA::get() const\n{ return value; }\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "A.cpp"
+            path.write_text(source)
+            result = self.apply_edit(path, "A::get() const", "get() const { return next; }")
+            self.assertTrue(result.success, result.to_dict())
+            self.assertEqual(path.read_text(), source.replace("return value;", "return next;"))
+
+    def test_direct_helper_uses_parsed_body_not_braces_in_comments_or_strings(self):
+        source = ('class A { int f(int x = T{1}) { const char *s = "}"; /* } */ return x; } };\n')
+        new, old = CodeFixer.replace_function_block(
+            source, "A::f(int x = T{1})", 'A::f(int x = T{1}) { return x + 1; }',
+        )
+        self.assertIn("return x;", old)
+        self.assertEqual(new, 'class A { int f(int x = T{1}) { return x + 1; } };\n')
+
+    def test_braced_default_and_trailing_semicolon_do_not_drop_const_selector(self):
+        source = ("struct A {\n  int f(T x = T{}) {return 1;}\n"
+                  "  int f(T x = T{}) const {return 2;}\n};\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "default.hpp"
+            path.write_text(source)
+            result = self.apply_edit(path, "A::f(T x = T{}) const;",
+                                     'f(T x = T{}) const { /* } */ return 3; }')
+            self.assertTrue(result.success, result.to_dict())
+            self.assertEqual(path.read_text(), source.replace("return 2;", " /* } */ return 3; "))
+
+    def test_constructors_are_not_missing_return_types(self):
+        source = "struct A { int x; explicit A(int v) : x{v} { x++; } };"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ctor.h"
+            path.write_text(source)
+            result = self.apply_edit(path, "A::A(int v)", "A(int v) : x{v} { x += 2; }")
+            self.assertTrue(result.success, result.to_dict())
+            expected = source.replace("x++;", "x += 2;")
+            self.assertEqual(path.read_text(), expected)
+            result = self.apply_edit(path, "A::A(int v)", "A(int v) : x{0} { x += 3; }")
+            self.assertFalse(result.success)
+            self.assertEqual(path.read_text(), expected)
+
+    def test_unparsed_class_must_not_make_another_class_look_unique(self):
+        source = ("class EXPORT_MACRO Hidden { public: int get() {return 1;} };\n"
+                  "struct Visible { int get() {return 2;} };\n")
+        new, old = CodeFixer.replace_function_block(source, "int get()", "get() { return 3; }")
+        self.assertIsNone(old)
+        self.assertEqual(new, source)
 
     def test_apply_preserves_access_specifier_and_indent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

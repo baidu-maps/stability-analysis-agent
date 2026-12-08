@@ -13,7 +13,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from cli.main import build_parser
-from protocol.models import RunRequest, run_request_from_dict
+from core.protocol.models import RunRequest, run_request_from_dict
 from daemon.server import _build_cli_cmd, _cli_analysis_defaults
 
 
@@ -27,6 +27,14 @@ def _argv_from_cmd(cmd: list) -> list:
 
 
 class BuildCliCmdTests(unittest.TestCase):
+    def test_fast_profile_and_zero_symbol_rescues_are_forwarded(self):
+        req = run_request_from_dict({"crash_log": "/tmp/demo.crash", "intel_profile": "fast",
+                                     "max_symbol_only_rescues": 0})
+        cmd, _ = _build_cli_cmd(req)
+        args = build_parser().parse_args(_argv_from_cmd(cmd))
+        self.assertEqual(args.intel_profile, "fast")
+        self.assertEqual(args.max_symbol_only_rescues, 0)
+
     def test_knowledge_plane_flags_are_forwarded(self) -> None:
         req = run_request_from_dict(
             {

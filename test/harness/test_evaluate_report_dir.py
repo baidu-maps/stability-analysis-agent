@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from services.evaluation import evaluate_report_dir, write_evaluation_artifact
+from core.evaluation.evaluation import evaluate_report_dir, write_evaluation_artifact
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "reports"

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-向量数据库管理脚本：导出、导入、清空。
+向量数据库管理脚本：导出、导入、清空、对账。
 
 用法（在仓库根目录执行）：
   python3 scripts/vector_db/manage_vector_db.py export
   python3 scripts/vector_db/manage_vector_db.py import /path/to/vector_db_snapshot.json
   python3 scripts/vector_db/manage_vector_db.py clear
+  python3 scripts/vector_db/manage_vector_db.py reconcile [--rebuild]
 
 可选参数：
   --db-path       运行时向量数据库目录（默认: ./vector_db）
@@ -30,7 +31,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 
 def _get_analyzer(db_path: str):
     try:
-        from rag.vector_database_integration import AIStabilityAnalyzerWithVectorDB
+        from core.rag.vector_database_integration import AIStabilityAnalyzerWithVectorDB
     except ImportError:
         from stability_analyzer_agent.rag.vector_database_integration import (  # type: ignore
             AIStabilityAnalyzerWithVectorDB,
@@ -91,6 +92,34 @@ def cmd_clear(db_path: str) -> int:
     return 0
 
 
+def cmd_reconcile(db_path: str, rebuild: bool) -> int:
+    """对账 SQLite 元数据与向量索引的一致性，可选重建缺失/清理孤儿。"""
+    analyzer = _get_analyzer(db_path)
+    report = analyzer.memory.reconcile(rebuild=rebuild)
+    if report.get("match"):
+        print("索引与元数据一致。")
+    else:
+        print(
+            "发现不一致: "
+            f"metadata_only={len(report.get('metadata_only') or [])}, "
+            f"index_only={len(report.get('index_only') or [])}"
+        )
+        if report.get("metadata_only"):
+            print("  元数据存在但索引缺失:", ", ".join(report["metadata_only"][:20]))
+        if report.get("index_only"):
+            print("  索引存在但元数据缺失:", ", ".join(report["index_only"][:20]))
+    print(
+        f"embedding_version={report.get('embedding_version')}, "
+        f"expected={report.get('expected_embedding_version')}"
+    )
+    if rebuild:
+        print(
+            f"重建完成: rebuilt={report.get('rebuilt', 0)}, "
+            f"removed_orphans={report.get('removed_orphans', 0)}"
+        )
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="向量数据库管理：导出、导入、清空")
     parser.add_argument(
@@ -115,6 +144,9 @@ def main() -> int:
 
     sub.add_parser("clear", help="清空向量数据库")
 
+    p_reconcile = sub.add_parser("reconcile", help="对账元数据与向量索引一致性")
+    p_reconcile.add_argument("--rebuild", action="store_true", help="重建缺失索引并清理孤儿")
+
     args = parser.parse_args()
     db_path = args.db_path
 
@@ -125,6 +157,8 @@ def main() -> int:
             return cmd_import(db_path, args.snapshot_file)
         if args.command == "clear":
             return cmd_clear(db_path)
+        if args.command == "reconcile":
+            return cmd_reconcile(db_path, getattr(args, "rebuild", False))
     except Exception as e:
         print(f"错误: {e}", file=sys.stderr)
         return 1

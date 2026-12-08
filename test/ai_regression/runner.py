@@ -23,7 +23,7 @@ import socket
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from services.evaluation import evaluate_case
+from core.evaluation.evaluation import evaluate_case
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -601,7 +601,7 @@ class AIRegressionRunner:
         )
         if report_dir:
             try:
-                from services.evaluation import write_evaluation_artifact
+                from core.evaluation.evaluation import write_evaluation_artifact
 
                 write_evaluation_artifact(report_dir, evaluation)
             except Exception:

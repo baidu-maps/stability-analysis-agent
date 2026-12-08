@@ -2,7 +2,7 @@ import json
 import unittest
 from pathlib import Path
 
-from services.verification_profile import VerificationProfile
+from core.evaluation.verification_profile import VerificationProfile
 
 
 ROOT = Path(__file__).resolve().parents[2] / "examples" / "crash_cases"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.context_loop_contract import (
+from core.context.context_loop_contract import (
     assemble_loop_prompt,
     build_json_format_reminder,
     build_round0_output_format_lines,
@@ -44,7 +44,7 @@ class ContextLoopContractTests(unittest.TestCase):
         self.assertEqual(len(parsed["context_requests"]), 1)
 
     def test_round0_prompt_forbids_file_and_medium(self):
-        from services.context_loop_contract import build_round0_output_format_lines, build_round_task_section
+        from core.context.context_loop_contract import build_round0_output_format_lines, build_round_task_section
 
         blob = "\n".join(build_round0_output_format_lines(agent_loop="context_loop"))
         self.assertIn("禁止：`type=file`", blob)
@@ -58,7 +58,7 @@ class ContextLoopContractTests(unittest.TestCase):
         self.assertIn("完整函数", task)
 
     def test_apply_ai_fixes_requires_complete_functions_at_prompt_end(self):
-        from services.context_loop_contract import (
+        from core.context.context_loop_contract import (
             assemble_loop_prompt,
             build_round0_output_format_lines,
         )

@@ -1,7 +1,7 @@
 import unittest
 
-from services.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
-from services.evidence_graph import EvidenceGraph
+from core.context.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
+from core.context.evidence_graph import EvidenceGraph
 
 
 class EvidenceGraphTests(unittest.TestCase):

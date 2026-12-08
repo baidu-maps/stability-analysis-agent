@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from cli.main import _fix_outcome_summary
-from services.code_fixer import CodeFixer, analysis_proposed_fix
+from core.services.code_fixer import CodeFixer, analysis_proposed_fix
 
 _PROPOSED = """### 修复方案
 #### 需要修改的函数（必改，解释本次崩溃）
@@ -42,7 +42,7 @@ class AnalysisProposedFixTests(unittest.TestCase):
 class GenerateAndApplyReasonTests(unittest.TestCase):
     def _run(self, analysis: str) -> str:
         with tempfile.TemporaryDirectory() as tmp, mock.patch(
-            "services.code_fixer._complete_missing_repair_code", return_value=""
+            "core.services.code_fixer._complete_missing_repair_code", return_value=""
         ):
             result = CodeFixer(llm_adapter=object()).generate_and_apply(
                 {"analysis": analysis, "code_context": {}}, [tmp]

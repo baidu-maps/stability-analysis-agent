@@ -6,10 +6,10 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
-from services.git_worktree_manager import WorktreeIsolationError, cleanup_isolated_workspace
-from services.repair_pipeline import run_repair_pipeline, unisolated_workspace_fingerprint
-from services.verification import make_approval
-from services.simple_verification import IssueVerificationScript, VerificationResult, VerificationStatus
+from core.services.git_worktree_manager import WorktreeIsolationError, cleanup_isolated_workspace
+from core.services.repair_pipeline import run_repair_pipeline, unisolated_workspace_fingerprint
+from core.evaluation.verification import make_approval
+from core.evaluation.simple_verification import IssueVerificationScript, VerificationResult, VerificationStatus
 
 
 class PhaseReproduction(IssueVerificationScript):
@@ -49,7 +49,7 @@ class RepairRuntimeContractTests(unittest.TestCase):
 
     def test_disabling_isolation_without_bound_approval_still_isolates(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("services.repair_pipeline.prepare_isolated_workspace",
+            with patch("core.services.repair_pipeline.prepare_isolated_workspace",
                        side_effect=WorktreeIsolationError("forced isolation")) as prepare:
                 result = self._run(tmp, Path(tmp) / "reports", {
                     "isolate_worktree": False,
@@ -66,7 +66,7 @@ class RepairRuntimeContractTests(unittest.TestCase):
                 command_fingerprint=fingerprint, scope="single_command",
             )
             approval.update(status="granted", granted_by="user")
-            with patch("services.repair_pipeline.prepare_isolated_workspace",
+            with patch("core.services.repair_pipeline.prepare_isolated_workspace",
                        side_effect=WorktreeIsolationError("forced isolation")) as prepare:
                 self._run(tmp, Path(tmp) / "reports", {
                     "isolate_worktree": False,
@@ -83,7 +83,7 @@ class RepairRuntimeContractTests(unittest.TestCase):
                 command_fingerprint=fingerprint, scope="unisolated_workspace",
             )
             approval.update(status="granted", granted_by="user")
-            with patch("services.repair_pipeline.prepare_isolated_workspace") as prepare:
+            with patch("core.services.repair_pipeline.prepare_isolated_workspace") as prepare:
                 result = self._run(tmp, Path(tmp) / "reports", {
                     "isolate_worktree": False,
                     "allow_unisolated": True,
@@ -110,7 +110,7 @@ class RepairRuntimeContractTests(unittest.TestCase):
 
             report_dir = root / "report"
             with patch(
-                "services.repair_actions.run_post_fix_diagnosis",
+                "core.actions.repair_actions.run_post_fix_diagnosis",
                 side_effect=AssertionError("old log diagnosis must not run"),
             ):
                 result = run_repair_pipeline(

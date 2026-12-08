@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from knowledge_plane import retrieve_knowledge
+from core.knowledge_plane import retrieve_knowledge
 
 
 class KnowledgePackRetrievalTest(unittest.TestCase):
@@ -254,7 +254,7 @@ CGridLayer::CancelTask walks the loading task lists.
 
     def test_multiline_symbols_frontmatter(self):
         """跨行 symbols 列表必须解析成完整列表，而不是拼成一个字符串。"""
-        from knowledge_plane.api import _parse_frontmatter
+        from core.knowledge_plane.api import _parse_frontmatter
 
         meta, _ = _parse_frontmatter(
             "---\ntitle: T\nsymbols: [A::Run, runTask,\n  B::Leave, C::Wait]\nconfidence: high\n---\nbody\n"

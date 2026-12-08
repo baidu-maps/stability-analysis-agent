@@ -122,7 +122,7 @@ if __name__ == "__main__":
 
 # ==================== CrashLogParserTool (BaseTool wrapper) ====================
 
-from tool_system.tool import BaseTool, ToolDefinition  # noqa: E402
+from core.actions.tool import BaseTool, ToolDefinition  # noqa: E402
 
 
 class CrashLogParserTool(BaseTool):

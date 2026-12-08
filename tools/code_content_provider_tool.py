@@ -134,13 +134,8 @@ class _FindSourceFileTimeout(Exception):
     """单次「解析源文件路径」总超时，用于从深层循环中跳出。"""
 
 
-class _CodeContextPhaseTimeout(Exception):
-    """第三步「代码上下文」整阶段 wall-clock 超时，用于中止重扫描并返回可继续下游的 JSON。"""
-
-    def __init__(self, phase: str = ""):
-        self.phase = phase or "unknown"
-        super().__init__(self.phase)
-
+# Share the exception type so locator deadlines preserve partial-result handling.
+from core.services.code_locator import CodeContextPhaseTimeout as _CodeContextPhaseTimeout
 
 @dataclass
 class CrashSummary:
@@ -298,7 +293,7 @@ class CrashAnalysisData:
 
 def _normalize_code_roots_arg(code_root: Union[str, List[str], None]) -> List[str]:
     """将 CLI/调用方传入的单根或多根参数规范为去重后的绝对路径列表。"""
-    from services.repo_scan_limits import collapse_nested_roots
+    from core.services.repo_scan_limits import collapse_nested_roots
 
     if code_root is None:
         return []
@@ -315,7 +310,8 @@ def _normalize_code_roots_arg(code_root: Union[str, List[str], None]) -> List[st
         if a not in seen:
             seen.add(a)
             out.append(a)
-    return collapse_nested_roots(out, require_dir=False)
+    kept = set(collapse_nested_roots(out, require_dir=False))
+    return [p for p in out if p in kept]  # independent roots retain the caller's search priority
 
 
 def _file_under_any_project_root(path: Path, code_roots_abs: List[str]) -> bool:
@@ -378,7 +374,9 @@ class CodeContentProvider:
                  max_nearby_module_scan_files: Optional[int] = None,
                  max_crash_caller_search_files: Optional[int] = None,
                  seed_callsite_files: Optional[List[str]] = None,
-                 use_ctags_index: bool = True):
+                 use_ctags_index: bool = True,
+                 use_filename_index: bool = True,
+                 fast_location: bool = False):
         """
         初始化代码内容提供器
         
@@ -394,14 +392,20 @@ class CodeContentProvider:
             max_stack_frames_symbol_enrich: 栈顶最多几帧补齐 file:line；默认 8，范围 2～16
             max_stack_frames_in_prompt: 提示词最多纳入的工程栈帧数；默认 4，范围 2～16
             max_symbol_only_rescues: add2line 缺失 file:line 时，按符号名兜底定位的最多尝试帧数，默认 5，允许 0（关闭）
-            find_source_timeout_sec: 单次 _find_source_file 总超时（秒）；None 表示 600
+            find_source_timeout_sec: 从首次源文件定位起共享的查找预算（秒），单次检查窗口随剩余预算调整；None 表示 600
             code_context_timeout_sec: 第三步整阶段 wall-clock 上限（秒）；None 表示 360；0 表示不限制
             max_nearby_module_scan_files: 堆栈帧邻近模块补扫时最多参与 tree-sitter/正则扫描的文件数，默认 300
             max_crash_caller_search_files: 反向搜索「谁调用了崩溃函数」时最多扫描的文件数，默认 600
             seed_callsite_files: 外部轻量召回得到的候选调用点文件列表；用于优先扫描补全直接调用者
             use_ctags_index: 是否启用 ctags 函数索引加速。默认 True（首次运行会构建索引，较慢，后续运行通过缓存加速函数定义查找；需安装 universal-ctags，缺失时自动回退 rg）；设为 False 时直接用 rg 搜索，避免首次构建开销
+            use_filename_index: 是否允许使用文件名索引（独立于 ctags），False 时也忽略注入的索引
+            fast_location: 04b fast 定位策略：优先按路径后缀映射、按已知源码锚点定位符号
         """
-        self.use_ctags_index = use_ctags_index
+        self._fast_location = fast_location
+        self.use_ctags_index = use_ctags_index and not fast_location
+        self.use_filename_index = use_filename_index and not fast_location
+        self._facades_by_roots: Dict[Tuple[str, ...], Any] = {}
+        self._filename_index_roots: Optional[Tuple[str, ...]] = None
         self.supported_extensions = {
             '.c', '.cpp', '.cc', '.cxx', '.h', '.hpp', '.hxx',
             '.java', '.kt', '.swift', '.m', '.mm', '.py', '.js', '.ts'
@@ -456,7 +460,7 @@ class CodeContentProvider:
             CodeContentProvider._rg_available = self._check_rg_available()
 
         # 代码索引服务（可选）
-        self.code_index_service = code_index_service
+        self.code_index_service = code_index_service if self.use_filename_index else None
         
         # 解析后端：tree_sitter（默认） / regex（仅显式指定），不再静默回退，便于定位环境问题
         backend_raw = (code_parser_backend or "tree-sitter").strip().lower()
@@ -576,7 +580,7 @@ class CodeContentProvider:
         self._truncation_tail_ratio = 0.4
 
         # ========== CodeLocatorService（统一代码定位服务）==========
-        from services.code_locator import CodeLocatorService, LocatorConfig
+        from core.services.code_locator import CodeLocatorService, LocatorConfig
         _locator_config = LocatorConfig(
             supported_extensions=frozenset(self.supported_extensions),
             exclude_dirs=frozenset(self.exclude_dirs),
@@ -804,7 +808,7 @@ class CodeContentProvider:
         if not search_paths:
             return None
 
-        cmd = ["rg", "-n", "--no-heading", "--color", "never"]
+        cmd = ["rg", "-n", "--with-filename", "--no-heading", "--color", "never"]
         # 扩展名过滤
         ext_list = sorted(ext.lstrip(".") for ext in self.supported_extensions)
         cmd += ["--glob", "*.{" + ",".join(ext_list) + "}"]
@@ -813,14 +817,23 @@ class CodeContentProvider:
             cmd += ["--glob", f"!{d}/"]
         # 文件大小限制
         cmd += ["--max-filesize", str(self.max_file_size)]
+        for extra_glob in ("!**/sqlite3.c", "!**/sqlite3.h", "!**/fts5*.c", "!**/fts5*.h"):
+            cmd += ["--glob", extra_glob]
         # 搜索模式
         cmd.append(pattern)
         # 搜索路径
         cmd += search_paths
 
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+            remaining = self._code_context_phase_remaining_sec()
+            if remaining is not None and remaining <= 0:
+                self._code_context_phase_check("rg")
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                                  timeout=min(60, remaining) if remaining is not None else 60)
+        except _CodeContextPhaseTimeout:
+            raise
         except subprocess.TimeoutExpired:
+            self._code_context_phase_check("rg_timeout")
             logger.debug("rg 搜索超时(60s)")
             return None
         except Exception:
@@ -866,8 +879,15 @@ class CodeContentProvider:
         cmd += search_paths
 
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=60)
+            remaining = self._code_context_phase_remaining_sec()
+            if remaining is not None and remaining <= 0:
+                self._code_context_phase_check("rg")
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                                  timeout=min(60, remaining) if remaining is not None else 60)
+        except _CodeContextPhaseTimeout:
+            raise
         except subprocess.TimeoutExpired:
+            self._code_context_phase_check("rg_timeout")
             logger.debug("rg --files-with-matches 超时(60s)")
             return None
         except Exception:
@@ -1405,6 +1425,8 @@ class CodeContentProvider:
             logger.info("代码上下文整阶段超时：未启用（code_context_timeout_sec<=0）")
             return
         self._code_context_deadline = time.monotonic() + sec
+        if getattr(self, "_locator", None) is not None:
+            self._locator.ctx._code_context_deadline = self._code_context_deadline
         logger.info("代码上下文整阶段超时：%.0fs（到点中止重扫描并继续输出 JSON）", sec)
 
     def _code_context_phase_check(self, phase: str = "") -> None:
@@ -1418,12 +1440,73 @@ class CodeContentProvider:
             return None
         return max(0.0, self._code_context_deadline - time.monotonic())
 
+    def _bind_location_roots(self, roots: List[str]) -> None:
+        if getattr(self, "current_code_roots", None) != roots:
+            # The legacy caches key some definitions only by name, or by the first root.
+            self._ctags_index = self._locator.ctx._ctags_index = None
+            self._function_def_cache.clear()
+            self._locator.ctx._function_def_cache.clear()
+            self._call_chain_cache.clear()
+        if self.code_index_service is not None:
+            key = tuple(roots)
+            if self._filename_index_roots is None:
+                self._filename_index_roots = key
+            # The injected/prewarmed index belongs to the original checkout.
+            self._locator.ctx.code_index_service = self.code_index_service if self._filename_index_roots == key else None
+        self.current_code_roots = list(roots)
+        self.current_code_root = roots[0]
+
+    @property
+    def code_intelligence(self) -> Any:
+        return self._intelligence_for_roots(getattr(self, "current_code_roots", ()))
+
+    def _intelligence_for_roots(self, code_roots: Sequence[str]) -> Any:
+        """Bind ordered roots without a repository size walk; share this run's locator and deadline."""
+        key = tuple(code_roots)
+        if key not in self._facades_by_roots:
+            from core.intelligence import CodeIntelligence
+            from core.intelligence.config import CodeIntelConfig
+
+            self._facades_by_roots[key] = CodeIntelligence(
+                key, locator=self._locator,
+                config="fast" if self._fast_location else CodeIntelConfig(
+                    symbol_backend="ctags" if self.use_ctags_index else "rg",
+                    file_backend="index" if self.use_filename_index else "walk",
+                ),
+            )
+        return self._facades_by_roots[key]
+
     def _find_source_file(self, resolved_file: str, code_roots: List[str]) -> Optional[str]:
         """
         在代码根目录（可多根，顺序有意义）中查找源文件。
-        委托给 CodeLocatorService.file_locator.find_source_file()。
+        fast 先尝试路径后缀映射；显式 locator 仅在需要时查找一次。
         """
-        return self._locator.find_source_file(resolved_file, code_roots)
+        if not self._fast_location:
+            # Balanced keeps its explicit locator (including independently disabled indexes).
+            return self._locator.find_source_file(resolved_file, code_roots)
+        from core.services.code_locator import FindSourceFileTimeout
+
+        ci = self._intelligence_for_roots(code_roots)
+        ctx = self._locator.ctx
+        ctx.code_context_phase_check("source_path")
+        ctx.find_source_deadline_begin()
+        try:
+            ctx.find_source_check_time()
+            location = ci.locate_source(resolved_file)
+            ctx.find_source_check_time()
+        except FindSourceFileTimeout:
+            return None
+        finally:
+            ctx.find_source_deadline_clear()
+        ctx.code_context_phase_check("source_path")
+        if location is not None:
+            return location.path
+        # A true suffix miss may still resolve via legacy checkout layouts/symlinks.
+        path = self._locator.find_source_file(resolved_file, code_roots)
+        ctx.code_context_phase_check("source_path_fallback")
+        if path:
+            ci.locate_source(path)  # register an in-root hit as a local symbol anchor
+        return path
 
     def _record_location_pipeline(self, step: str, **fields: Any) -> None:
         """记录 03 生成过程中的高层决策步骤（写入 location_trace）。"""
@@ -3030,7 +3113,7 @@ class CodeContentProvider:
                 src, safe_target_line_index, target_function_name
             )
             if ts_sig:
-                from services.code_fixer import (
+                from core.services.code_fixer import (
                     _signature_is_plausible_for_edit,
                     sanitize_function_signature,
                 )
@@ -3125,7 +3208,7 @@ class CodeContentProvider:
         return "unknown function"
 
     def _finalize_function_signature(self, sig: str) -> str:
-        from services.code_fixer import _signature_is_plausible_for_edit, sanitize_function_signature
+        from core.services.code_fixer import _signature_is_plausible_for_edit, sanitize_function_signature
 
         clean = sanitize_function_signature(str(sig or "").strip())
         if _signature_is_plausible_for_edit(clean):
@@ -4242,7 +4325,7 @@ class CodeContentProvider:
         if max_workers is None:
             # 自动：上限 2。8 路同时解析会把多份源码和 AST 叠在同一个进程里。
             import multiprocessing
-            from services.repo_scan_limits import TREE_SITTER_MAX_WORKERS
+            from core.services.repo_scan_limits import TREE_SITTER_MAX_WORKERS
             max_workers = min(multiprocessing.cpu_count(), TREE_SITTER_MAX_WORKERS)
 
         # 判断是否启用并行（文件数 >= 阈值且非禁用）
@@ -4453,8 +4536,10 @@ class CodeContentProvider:
         target_line_index: int,
         target_function_name: Optional[str] = None,
     ) -> Optional[str]:
-        """提取完整函数代码，委托给 CodeLocatorService。"""
-        return self._locator.extract_function_body(lines, target_line_index, target_function_name)
+        """提取完整函数代码，通过 CodeIntelligence 门面。"""
+        return self.code_intelligence.extract_function_body(
+            lines, target_line_index, target_function_name,
+        )
 
     def _extract_full_function_code_for_caller(
         self, lines: List[str], target_line_index: int, caller_function_name: Optional[str]
@@ -4694,7 +4779,7 @@ class CodeContentProvider:
         if getattr(self, "_ctags_index", None) is not None:
             return
         try:
-            from services.ctags_function_index import get_ctags_index_for_roots
+            from core.services.ctags_function_index import get_ctags_index_for_roots
 
             self._ctags_index = get_ctags_index_for_roots(code_roots)
         except Exception as exc:
@@ -4830,7 +4915,20 @@ class CodeContentProvider:
             break
 
     def _find_function_definition_location(self, simple_name: str, code_roots: List[str]) -> Optional[Tuple[str, int]]:
-        """在 code_roots 下按函数名查找函数定义位置，委托给 CodeLocatorService。"""
+        """Use local anchors when available; the first symbol-only frame still has a budgeted locator."""
+        ctx = self._locator.ctx
+        ctx.code_context_phase_check("symbol_lookup")
+        if self._fast_location:
+            ci = self._intelligence_for_roots(code_roots)
+            anchors = getattr(ci, "_crash_anchor_files", ())
+            if anchors:
+                from core.intelligence.scope.anchor_local_search import anchor_local_search
+
+                hits = anchor_local_search(simple_name, anchors=anchors, code_roots=ci.code_roots,
+                                           rg_lines_fn=ctx.rg_grep_lines, max_hits=1)
+                # The local search reports rg errors as a miss, including a phase timeout.
+                ctx.code_context_phase_check("anchor_symbol")
+                return (hits[0]["file"], hits[0]["line"]) if hits else None
         return self._locator.find_function_definition(simple_name, code_roots)
 
     def _extract_cpp_qualified_parts(self, resolved_function: str) -> Optional[Tuple[str, str]]:
@@ -4980,12 +5078,46 @@ class CodeContentProvider:
         impl_ext = {".cpp", ".cc", ".cxx", ".mm", ".m", ".c"}
         header_ext = {".h", ".hpp", ".hh", ".hxx", ".ipp", ".inl"}
 
-        # === rg 快速定位：在逐文件扫描前，先用 ripgrep 搜索 "owner_tail::method" ===
-        rg_result = self._rg_grep_lines(
-            rf"\b{re.escape(owner_tail)}\s*::\s*{re.escape(method)}\s*\(",
-            code_roots,
-            max_matches=20,
-        )
+        # 索引就绪时只核对 ctags 指出的文件，不再对整个源码树跑 ripgrep 或 os.walk。
+        self._ensure_ctags_index(code_roots)
+        ctags = getattr(self, "_ctags_index", None)
+        ctags_ready = bool(ctags is not None and ctags.is_ready())
+        if ctags_ready:
+            synthetic: List[Tuple[str, int, str]] = []
+            seen_hits: Set[Tuple[str, int]] = set()
+            locate = getattr(ctags, "lookup_locations", None)
+            probes = [method, owner_tail]
+            rows: List[Tuple[str, int]] = []
+            if callable(locate):
+                for probe in probes:
+                    rows.extend(locate(probe, code_roots, limit=40))
+            else:
+                one = ctags.lookup(method, code_roots)
+                if one:
+                    rows.append(one)
+            for path, line_no in rows:
+                key = (path, int(line_no))
+                if key in seen_hits:
+                    continue
+                seen_hits.add(key)
+                text = ""
+                try:
+                    with open(path, "r", encoding="utf-8", errors="ignore") as handle:
+                        for idx, row in enumerate(handle, 1):
+                            if idx == int(line_no):
+                                text = row.rstrip("\n")
+                                break
+                except OSError:
+                    continue
+                synthetic.append((path, int(line_no), text))
+            rg_result = synthetic
+        else:
+            # === rg 快速定位：在逐文件扫描前，先用 ripgrep 搜索 "owner_tail::method" ===
+            rg_result = self._rg_grep_lines(
+                rf"\b{re.escape(owner_tail)}\s*::\s*{re.escape(method)}\s*\(",
+                code_roots,
+                max_matches=20,
+            )
         if rg_result:
             # rg 命中：直接对命中行做签名评分，避免全仓逐文件扫描
             for rg_file, rg_line, rg_text in rg_result:
@@ -5013,6 +5145,9 @@ class CodeContentProvider:
                 return (_fp, _ln)
         elif rg_result == []:
             # rg 已正常完成且无命中；Python 逐文件扫描同一模式只会重复全仓 I/O。
+            self._function_def_cache[cache_key] = None
+            return None
+        if ctags_ready:
             self._function_def_cache[cache_key] = None
             return None
 
@@ -5682,12 +5817,23 @@ class CodeContentProvider:
         stack_priority_files: Optional[List[str]] = None,
         max_search_files: Optional[int] = None,
     ) -> List[CallChainFunction]:
-        """搜索调用崩溃函数的代码位置，委托给 CodeLocatorService。"""
-        return self._locator.find_callers(
-            crash_function_name, code_roots,
+        """搜索调用崩溃函数的代码位置，通过 CodeIntelligence 门面。"""
+        relations = self._intelligence_for_roots(code_roots).find_callers_with_context(
+            crash_function_name,
+            with_snippet=True,
             stack_priority_files=stack_priority_files,
             max_search_files=max_search_files,
         )
+        return [
+            CallChainFunction(
+                name=item.caller,
+                file=item.file or item.evidence,
+                snippet=list(item.snippet),
+                parent_fun=item.callee,
+                chain_origin="code_intelligence",
+            )
+            for item in relations
+        ]
 
     def _line_suggests_implicit_ctor_use(self, line: str, type_name: str) -> bool:
         """
@@ -6724,15 +6870,26 @@ class CodeContentProvider:
         owner_member_fields: Optional[List[str]] = None,
         owner_definition_files: Optional[List[str]] = None,
     ) -> List[VariableFunction]:
-        """查找使用共享变量的函数，委托给 CodeLocatorService。"""
-        return self._locator.find_variable_usages(
-            shared_vars, crash_function_name, code_roots,
+        """查找使用共享变量的函数，通过 CodeIntelligence 门面。"""
+        usages = self._intelligence_for_roots(code_roots).find_variable_usages(
+            shared_vars,
+            crash_function_name,
             stack_priority_files=stack_priority_files,
             crash_local_files=crash_local_files,
             owner_class=owner_class,
             owner_member_fields=owner_member_fields,
             owner_definition_files=owner_definition_files,
         )
+        return [
+            VariableFunction(
+                variable=item.variable,
+                relation=item.relation,
+                name=item.function,
+                file=item.file,
+                snippet=list(item.snippet),
+            )
+            for item in usages
+        ]
 
     def _extract_variables_from_line(self, line: str) -> List[str]:
         """从代码行中提取变量"""
@@ -7291,6 +7448,185 @@ class CodeContentProvider:
             "class_body_excerpt": [ln.rstrip() for ln in excerpt if ln is not None],
             "skeleton": skeleton_lines,
         }
+
+    def _build_related_class_skeleton_nodes(
+        self,
+        nodes: List[Dict[str, Any]],
+        code_roots: List[str],
+        *,
+        owner_ctx: Optional[Dict[str, Any]] = None,
+        max_classes: int = 3,
+    ) -> List[Dict[str, Any]]:
+        """Attach class skeletons for classes owning priority shared-member methods.
+
+        Owner persistence is gated by crash-thread attribution; data-race fixes still
+        need the class that declares ``m_*`` (often a base/render class, not the
+        crash-frame class). Prefer header-enclosing classes of P0 shared-member
+        methods over frequently mentioned but unrelated framework classes.
+        """
+        if not code_roots:
+            return []
+        scored: Dict[str, Dict[str, Any]] = {}
+        member_hit = re.compile(r"\bm_\w+\b")
+        # Shared members seen on high-signal snippets (inline getters / writers).
+        focus_members: Set[str] = set()
+
+        def _note(class_name: str, file_hint: str, weight: int, blob: str, *, prefer_header: bool = False) -> None:
+            name = str(class_name or "").strip()
+            if not name or not re.match(r"^[A-Za-z_][\w]*$", name):
+                return
+            entry = scored.setdefault(
+                name,
+                {
+                    "class_name": name,
+                    "file": str(file_hint or ""),
+                    "score": 0,
+                    "m_hits": 0,
+                    "focus_hits": 0,
+                    "prefer_header": False,
+                },
+            )
+            entry["score"] = int(entry.get("score") or 0) + int(weight)
+            if member_hit.search(blob or ""):
+                entry["m_hits"] = int(entry.get("m_hits") or 0) + 1
+            for member in member_hit.findall(blob or ""):
+                if member in focus_members:
+                    entry["focus_hits"] = int(entry.get("focus_hits") or 0) + 1
+            if prefer_header:
+                entry["prefer_header"] = True
+            if file_hint and (
+                not entry.get("file")
+                or (
+                    prefer_header
+                    and Path(str(file_hint)).suffix.lower()
+                    in {".h", ".hh", ".hpp", ".hxx", ".h++"}
+                )
+            ):
+                entry["file"] = str(file_hint)
+
+        if isinstance(owner_ctx, dict) and owner_ctx.get("class_name"):
+            fields = [str(x) for x in (owner_ctx.get("member_fields") or [])]
+            focus_members.update(f for f in fields if f.startswith("m_"))
+            _note(
+                str(owner_ctx.get("class_name")),
+                str(owner_ctx.get("definition_file") or ""),
+                8,
+                "\n".join(fields),
+                prefer_header=True,
+            )
+
+        # First pass: collect shared members from header inline methods / writers.
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("type") != "function":
+                continue
+            signature = str(node.get("signature") or "")
+            snippet = node.get("snippet")
+            blob = signature + "\n" + "\n".join(str(x) for x in snippet) if isinstance(snippet, list) else signature
+            file_path = str(node.get("file") or "")
+            if Path(file_path).suffix.lower() in {".h", ".hh", ".hpp", ".hxx", ".h++"} or "set" in signature.lower():
+                focus_members.update(member_hit.findall(blob))
+
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("type") != "function":
+                continue
+            signature = str(node.get("signature") or "")
+            file_path = str(node.get("file") or "")
+            snippet = node.get("snippet")
+            blob = signature + "\n" + "\n".join(str(x) for x in snippet) if isinstance(snippet, list) else signature
+            for match in re.finditer(r"\b([A-Z][A-Za-z0-9_]*)::", signature):
+                weight = 2
+                if member_hit.search(blob):
+                    weight += 1
+                if any(member in blob for member in focus_members):
+                    weight += 4
+                _note(match.group(1), file_path, weight, blob)
+            # Inline header methods often omit Class:: in the signature.
+            if file_path and Path(file_path).suffix.lower() in {".h", ".hh", ".hpp", ".hxx", ".h++"}:
+                inline = re.search(
+                    r"\b(?:[\w:<>\*&\s]+)\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:const\s*)?\{",
+                    signature,
+                )
+                if inline and member_hit.search(blob):
+                    enclosing = self._guess_enclosing_class_name(file_path, inline.group(1))
+                    if enclosing:
+                        _note(enclosing, file_path, 12, blob, prefer_header=True)
+
+        ranked = sorted(
+            scored.values(),
+            key=lambda item: (
+                -int(item.get("focus_hits") or 0),
+                -int(bool(item.get("prefer_header"))),
+                -int(item.get("score") or 0),
+                -int(item.get("m_hits") or 0),
+                str(item.get("class_name")),
+            ),
+        )
+        out: List[Dict[str, Any]] = []
+        # Keep scanning past transient snapshot misses so a failed CBaseLayer snap
+        # does not block BmModelRenderBase.
+        for item in ranked[: max(8, max_classes * 3)]:
+            if len(out) >= max(1, max_classes):
+                break
+            class_name = str(item.get("class_name") or "")
+            file_hint = str(item.get("file") or "")
+            snap = self._build_owner_class_context_snapshot(
+                f"{class_name}::placeholder",
+                file_hint or (code_roots[0] if code_roots else ""),
+                code_roots,
+            )
+            if not isinstance(snap, dict) or not snap.get("class_name"):
+                # Direct header parse fallback when Class::placeholder resolution misses.
+                if file_hint and Path(file_hint).is_file():
+                    try:
+                        text = Path(file_hint).read_text(encoding="utf-8", errors="ignore")
+                    except OSError:
+                        text = ""
+                    m = re.search(rf"\b(?:class|struct)\s+{re.escape(class_name)}\b", text)
+                    if m and text:
+                        snap = {
+                            "class_name": class_name,
+                            "definition_file": str(Path(file_hint).resolve()),
+                            "member_fields": sorted(set(re.findall(r"\bm_\w+\b", text))),
+                            "class_body_excerpt": [],
+                            "skeleton": self._build_class_skeleton_lines(text, class_name, m.start()),
+                        }
+            if not isinstance(snap, dict) or not snap.get("class_name"):
+                continue
+            snap = dict(snap)
+            snap["class_name"] = class_name
+            node = build_class_skeleton_node(snap)
+            node["role"] = "related_class_skeleton"
+            if not (str(node.get("skeleton") or "").strip() or node.get("member_fields")):
+                continue
+            out.append(node)
+        return out
+
+    def _guess_enclosing_class_name(self, header_path: str, method_name: str) -> Optional[str]:
+        """Best-effort: find the innermost class/struct containing ``method_name(``."""
+        try:
+            text = Path(header_path).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return None
+        method_re = re.compile(rf"\b{re.escape(method_name)}\s*\(")
+        class_re = re.compile(r"\b(?:class|struct)\s+([A-Za-z_][\w]*)\b")
+        stack: List[str] = []
+        depth_stack: List[int] = []
+        depth = 0
+        for line in text.splitlines():
+            for match in class_re.finditer(line):
+                if re.search(r"\bfriend\b", line[: match.start() + 1]):
+                    continue
+                stack.append(match.group(1))
+                depth_stack.append(depth)
+            if method_re.search(line) and stack:
+                return stack[-1]
+            depth += line.count("{") - line.count("}")
+            while depth_stack and depth <= depth_stack[-1]:
+                depth_stack.pop()
+                stack.pop()
+            if depth < 0:
+                depth = 0
+        return None
 
     def _build_class_skeleton_lines(self, full_text: str, class_name: str, class_start_pos: int) -> List[str]:
         """
@@ -8321,7 +8657,7 @@ class CodeContentProvider:
             - 优先使用 signature；若为空则退回到函数名
             - 去掉尾部的大括号 '{' 及其后面的空白，避免同一函数因是否带 '{' 被当成不同节点
             """
-            from services.code_fixer import sanitize_function_signature
+            from core.services.code_fixer import sanitize_function_signature
 
             key = sig or fallback_name or ""
             key = key.rstrip()
@@ -10272,8 +10608,14 @@ class CodeContentProvider:
         call_chain_from_code_res = "ok" if call_chain_from_code else "not_found"
         graph_dict["call_chain_from_code_res"] = call_chain_from_code_res
 
-        # 强归因时注入 class_skeleton 节点；crash_summary 仅保留 owner_class_node_id 引用
+        # 强归因时注入 owner class_skeleton；无论归因强弱都再补共享成员相关类骨架，
+        # 避免 data-race 修复缺成员声明（例如 BmModelRenderBase::m_spNode3D）。
         owner_ctx = getattr(self, "_cc_owner_class_context", None)
+        existing_skel_ids = {
+            str(node.get("id") or "")
+            for node in nodes_list
+            if isinstance(node, dict) and node.get("type") == "class_skeleton"
+        }
         if (
             isinstance(cs, dict)
             and isinstance(owner_ctx, dict)
@@ -10284,11 +10626,23 @@ class CodeContentProvider:
             # 骨架文本或成员字段任一可用即落盘，避免「类只在头文件」时完全丢失成员名单
             has_skel = bool(str(skel_node.get("skeleton") or "").strip())
             has_fields = bool(skel_node.get("member_fields"))
-            if has_skel or has_fields:
+            if (has_skel or has_fields) and skel_node["id"] not in existing_skel_ids:
                 nodes_list.append(skel_node)
+                existing_skel_ids.add(skel_node["id"])
                 cs["owner_class_node_id"] = skel_node["id"]
                 # 解耦重构：不再将 crash_summary 写入 03 输出
                 # result_dict["crash_summary"] = cs
+        related_nodes = self._build_related_class_skeleton_nodes(
+            nodes_list,
+            list(getattr(self, "current_code_roots", None) or []),
+            owner_ctx=owner_ctx if isinstance(owner_ctx, dict) else None,
+        )
+        for skel_node in related_nodes:
+            nid = str(skel_node.get("id") or "")
+            if not nid or nid in existing_skel_ids:
+                continue
+            nodes_list.append(skel_node)
+            existing_skel_ids.add(nid)
 
         graph_dict["nodes"] = nodes_list
         graph_dict["edges"] = edges_list
@@ -10536,7 +10890,11 @@ class CodeContentProvider:
 
         frames = flatten_resolved_frames_from_stack(add2line_data)
         roots = list(code_roots or getattr(self, "current_code_roots", None) or [])
-        picked = self._select_topmost_locatable_crash_frame(frames, roots) if roots else None
+        try:
+            self._code_context_phase_check("timeout_summary")
+            picked = self._select_topmost_locatable_crash_frame(frames, roots) if roots else None
+        except _CodeContextPhaseTimeout:
+            picked = None  # Render the original frame without starting another search.
         f0 = picked or (frames[0] if frames else {})
         rf = (f0.get("resolved_function") or f0.get("function") or "unknown").strip() or "unknown"
         rfile = (f0.get("resolved_file") or "").strip()
@@ -10609,6 +10967,7 @@ class CodeContentProvider:
         """
         try:
             logger.info("开始生成结构化崩溃分析数据...")
+            self._facades_by_roots.clear()  # anchors belong to one crash, even in the same checkout
             self._ark_napi_frames = [
                 item for item in (ark_napi_frames or []) if isinstance(item, dict)
             ]
@@ -10665,11 +11024,9 @@ class CodeContentProvider:
                     raise ValueError(f"指定路径不是目录: {p}")
 
             # 记录当前代码根目录（绝对路径），供后续图构建/查找函数定义时使用
-            self.current_code_roots = list(code_roots_abs_strs)
+            self._bind_location_roots(code_roots_abs_strs)
             self._crash_line_callee_names: List[str] = []
             self._arg_eval_callee_names: List[str] = []
-            self.current_code_root = code_roots_abs_strs[0]
-            self._ensure_ctags_index(code_roots_abs_strs)
 
             logger.info(f"代码根目录(共 {len(code_roots_abs_strs)} 个): {code_roots_abs_strs}")
             logger.info(f"检测到 {len(resolved_frames)} 个解析后的堆栈帧")
@@ -10679,11 +11036,15 @@ class CodeContentProvider:
             self._cc_owner_class_context = None
             self._session_reset_timeouts_for_code_content_phase()
             self._code_context_phase_start()
+            self._ensure_ctags_index(code_roots_abs_strs)
+            self._code_context_phase_check("ctags_index")
             
             # 如果提供了代码根目录，过滤掉不在代码目录中的堆栈帧
             # 使用 _find_source_file 来查找实际文件路径（支持索引服务）
             original_first_frame = resolved_frames[0] if resolved_frames else None
             input_frame_count = len(resolved_frames)
+            symbol_only_rescue_attempts = 0
+            max_symbol_only_rescues = self.max_symbol_only_rescues
             if code_roots_abs_strs:
                 filtered_frames = []
                 kept_original_indices: List[int] = []
@@ -10816,12 +11177,13 @@ class CodeContentProvider:
                 
                 # 若真实崩溃帧（栈顶 frame 0）被过滤掉（atos 常将用户库首帧错误解析为系统符号如 sstream），
                 # 则用 mangled 名在源码中按函数名定位，补回为"真实崩溃帧"，避免误用后续帧。
-                if original_first_frame and (
+                if max_symbol_only_rescues and original_first_frame and (
                     not filtered_frames or filtered_frames[0].get("address") != original_first_frame.get("address")
                 ):
                     mangled = original_first_frame.get("function") or ""
                     simple_name = self._extract_simple_name_from_mangled(mangled)
                     if simple_name:
+                        symbol_only_rescue_attempts += 1
                         loc = self._find_function_definition_location(simple_name, code_roots_abs_strs)
                         if loc:
                             file_path, line_no = loc
@@ -10923,8 +11285,6 @@ class CodeContentProvider:
             addr2line_refined_inside_function = False
 
             candidate_pairs: List[Tuple[CrashFunction, Dict[str, Any], int]] = []
-            symbol_only_rescue_attempts = 0
-            max_symbol_only_rescues = int(getattr(self, "max_symbol_only_rescues", 5))
             os_type_l = str(os_type or "").strip().lower()
             # iOS/macOS 日志常以 ObjC selector 为崩溃点；其它平台仍按 native-only 跳过 ObjC，
             # 避免 Android/Harmony 场景误扫 .m/.mm。
@@ -11259,13 +11619,14 @@ class CodeContentProvider:
                 crash_summary, add2line_data, crash_frame
             )
             self._cc_stage_crash_summary = crash_summary
-            self._cc_owner_class_context = None
-            if should_persist_owner_class_for_crash_summary_dataclass(crash_summary):
-                self._cc_owner_class_context = self._build_owner_class_context_snapshot(
-                    resolved_function,
-                    crash_local_source or resolved_file,
-                    code_roots_abs_strs,
-                )
+            # Always try to materialize the owner-class snapshot. Persistence into
+            # the graph still respects attribution gates, but related-class injection
+            # can reuse this snapshot even for investigation-hint entries.
+            self._cc_owner_class_context = self._build_owner_class_context_snapshot(
+                resolved_function,
+                crash_local_source or resolved_file,
+                code_roots_abs_strs,
+            )
 
             # 2. 提取崩溃函数信息（已在上方完成）；file 使用本地映射路径，勿回写 CI 构建机路径
             if is_rescue_frame:
@@ -12044,7 +12405,7 @@ from typing import Dict as _Dict_cwp, Any as _Any_cwp
 from pathlib import Path as _Path_cwp
 
 try:
-    from prompts.crash_analysis_prompt_templates import (
+    from core.prompts.crash_analysis_prompt_templates import (
         generate_crash_analysis_prompt as _gen_analysis_prompt,
         generate_crash_repair_prompt as _gen_repair_prompt,
         generate_thread_safety_prompt as _gen_thread_prompt,
@@ -12149,8 +12510,8 @@ class CodeContentProviderWithPrompts:
 import logging as _logging_tool
 from typing import Any as _Any_tool, Dict as _Dict_tool, Optional as _Optional_tool
 
-from tool_system.tool import BaseTool, ToolDefinition
-from tool_system.registry import Priority
+from core.actions.tool import BaseTool, ToolDefinition
+from core.orchestration.registry import Priority
 
 _tool_logger = _logging_tool.getLogger(__name__)
 
@@ -12178,6 +12539,9 @@ class CodeContentProviderTool(BaseTool):
                 "properties": {
                     "resolved_stack": {"type": "string", "description": "解析后的堆栈信息 JSON"},
                     "code_roots": {"type": "array", "description": "代码根目录列表"},
+                    "intel_profile": {"type": "string", "description": "fast 对首轮扫描和超时设上限，并禁用两类索引"},
+                    "use_ctags_index": {"type": "boolean", "description": "使用函数符号索引"},
+                    "use_filename_index": {"type": "boolean", "description": "使用文件名索引，与 ctags 开关独立"},
                     "_candidate_callsite_files": {
                         "type": "array",
                         "description": "外部轻量召回得到的候选调用点文件（内部参数）",
@@ -12233,6 +12597,11 @@ class CodeContentProviderTool(BaseTool):
 
     def execute(self, input_data: _Dict_tool[str, _Any_tool]) -> _Dict_tool[str, _Any_tool]:
         import json as _json
+        from core.intelligence.config import apply_fast_analysis_policy
+
+        # Tool callers need not come through the CLI/workflow. Do not mutate their payload.
+        input_data = dict(input_data)
+        apply_fast_analysis_policy(input_data)
 
         resolved_stack = input_data.get("resolved_stack", "")
         code_roots = input_data.get("code_roots", [])
@@ -12246,7 +12615,7 @@ class CodeContentProviderTool(BaseTool):
                 return None
             try:
                 return int(d[key])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
 
         def _maybe_float(d: _Dict_tool[str, _Any_tool], key: str) -> _Optional_tool[float]:
@@ -12254,7 +12623,7 @@ class CodeContentProviderTool(BaseTool):
                 return None
             try:
                 return float(d[key])
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
 
         prov_kw: _Dict_tool[str, _Any_tool] = {"code_parser_backend": backend}
@@ -12288,42 +12657,41 @@ class CodeContentProviderTool(BaseTool):
         if not isinstance(ark_napi_frames, list):
             ark_napi_frames = []
 
-        code_index_service = input_data.get("_code_index_service")
-        if code_index_service is None and code_roots:
-            if os.environ.get("STABILITY_AGENT_DISABLE_CODE_ACCELERATION", "").strip().lower() not in {
-                "1",
-                "true",
-                "yes",
-            }:
-                try:
-                    from services.code_index_service import get_code_index_for_roots
-
-                    code_index_service = get_code_index_for_roots(code_roots)
-                except Exception as exc:
-                    _tool_logger.debug("CodeIndex 初始化失败: %s", exc)
-        if code_index_service is not None:
-            prov_kw["code_index_service"] = code_index_service
-
-        # use_ctags_index: bool pass-through（默认 True；显式传入 False 时关闭）
-        if "use_ctags_index" in input_data:
+        _accel_disabled = os.environ.get("STABILITY_AGENT_DISABLE_CODE_ACCELERATION", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        filename_flag = input_data.get("use_filename_index")
+        _want_filename_index = not _accel_disabled and (filename_flag is None or bool(filename_flag))
+        # Keep the default balanced fingerprint unchanged. Record disabled backends
+        # even when an index instance was prewarmed by the caller.
+        if not _want_filename_index:
+            prov_kw["use_filename_index"] = False
+        if _accel_disabled:
+            prov_kw["use_ctags_index"] = False
+        elif "use_ctags_index" in input_data:
             prov_kw["use_ctags_index"] = bool(input_data.get("use_ctags_index"))
+        if input_data.get("intel_profile") == "fast":
+            prov_kw["fast_location"] = True
 
         # 跨运行磁盘缓存：同一卡片重复分析、每个 code_root 的 git commit 与定位输入
         # 都未变化时，04b 结果确定性可复用，省去 ~89s 重算。详见 services.code_location_cache。
         _cache_mod = None
         _cache_key = None
         try:
-            from services import code_location_cache as _cache_mod
+            from core.services import code_location_cache as _cache_mod
 
-            # 决定结果的输入指纹：定位输入 + 影响输出的配置旋钮（排除不可序列化的
-            # code_index_service；code_roots 的绝对路径由缓存模块按下标归一化为路径无关）。
+            # code_roots 的绝对路径由缓存模块按下标归一化为路径无关。
             _determining_input = {
                 "resolved_stack": resolved_stack,
                 "ark_napi_frames": ark_napi_frames,
                 "exclude_dirs": sorted(self.exclude_dirs or []),
                 "include_subdirs": sorted(self.include_subdirs or []),
-                "knobs": {k: v for k, v in prov_kw.items() if k != "code_index_service"},
+                "knobs": dict(prov_kw),
             }
+            if input_data.get("intel_profile") == "fast":
+                _determining_input["intel_profile"] = "fast"
             _cache_key = _cache_mod.compute_key(code_roots, _determining_input)
             if _cache_key is not None:
                 _cached = _cache_mod.load(_cache_key, code_roots)
@@ -12338,6 +12706,17 @@ class CodeContentProviderTool(BaseTool):
         import sys as _sys
 
         print("[code-location] 未命中，正在定位", file=_sys.stderr, flush=True)
+        if _want_filename_index:
+            code_index_service = input_data.get("_code_index_service")
+            if code_index_service is None and code_roots:
+                try:
+                    from core.services.code_index_service import get_code_index_for_roots
+
+                    code_index_service = get_code_index_for_roots(code_roots)
+                except Exception as exc:
+                    _tool_logger.debug("CodeIndex 初始化失败: %s", exc)
+            if code_index_service is not None:
+                prov_kw["code_index_service"] = code_index_service
         provider = CodeContentProvider(**prov_kw)
         result = provider.code_content_provider(
             resolved_stack,

@@ -7,19 +7,19 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-from tool_system.llm.capability_registry import score_model
-from tool_system.llm.endpoint_pool import (
+from core.orchestration.llm.capability_registry import score_model
+from core.orchestration.llm.endpoint_pool import (
     clear_health_cache,
     discover_candidates,
 )
-from tool_system.llm.llm_router import (
+from core.orchestration.llm.llm_router import (
     classify_llm_failure,
     failover_next,
     gateway_error_text,
     resolve_for_run,
     skipped_summary,
 )
-from tool_system.llm.routing_policy import (
+from core.orchestration.llm.routing_policy import (
     RoutingContext,
     resolve_tier,
     select_endpoint,
@@ -186,7 +186,7 @@ class ModelListFailoverTest(unittest.TestCase):
 
     def test_cooling_skips_same_model_retry_for_immediate_failover(self):
         """冷却类失败应直接换 models，而不是同模型空转 max_tokens。"""
-        from services.analyze_llm import (
+        from core.reasoning.analyze_llm import (
             should_failover_model_immediately,
             should_retry_same_model,
         )

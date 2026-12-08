@@ -1,7 +1,7 @@
 import unittest
 from typing import Any, Dict
 
-from tool_system import (
+from core.orchestration import (
     BaseTool,
     BaseWorkflow,
     ConfigDrivenExecutor,
@@ -16,7 +16,7 @@ from tool_system import (
     RuntimeBudget,
     RunTrace,
 )
-from tool_system.agent_runtime import AgentRuntime
+from core.orchestration.agent_runtime import AgentRuntime
 
 
 class ValidationTool(BaseTool):

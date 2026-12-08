@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Dict, List
 
-from tool_system.tool import BaseTool, ToolDefinition
+from core.actions.tool import BaseTool, ToolDefinition
 
 
 _SYMBOL_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+|m_[A-Za-z0-9_]+")

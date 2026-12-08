@@ -137,7 +137,7 @@ def _match_anr_fault_modes(
 ) -> List[Dict[str, Any]]:
     """基于热点/阻塞/Binder 对 ANR_FAULT_MODES 做轻量关键词匹配。"""
     try:
-        from skill_system.skill_templates.anr_freeze_analysis import ANR_FAULT_MODES
+        from core.skill_system.skill_templates.anr_freeze_analysis import ANR_FAULT_MODES
     except Exception:
         ANR_FAULT_MODES = {}
 

@@ -15,6 +15,7 @@ pkg.__path__ = [str(project_root)]
 sys.modules.setdefault("stability_analyzer_agent", pkg)
 
 from cli.main import (
+    build_parser,
     _build_run_request_record,
     _build_replay_argv_from_record,
     _interactive_state_to_argv,
@@ -86,37 +87,12 @@ class TestCliReplayAndStreaming(unittest.TestCase):
             tmp.write("demo crash")
             crash_path = tmp.name
         try:
-            args = mock.Mock(
-                engine="direct",
-                prompt_mode="analysis",
-                agent_loop=None,
-                max_agent_rounds=0,
-                max_context_requests_per_round=5,
-                library_dir="/tmp/lib",
-                config=None,
-                output_format="markdown",
-                apply_ai_fixes=False,
-                backup_original_sources=True,
-                optimized=False,
-                streaming=None,
-                vector_db_path="./vector_db",
-                vector_db_max_results=3,
-                vector_db_record_usage=False,
-                rule_confidence_threshold=0.85,
-                max_sibling_member_functions=0,
-                max_stack_frames_symbol_enrich=8,
-                max_stack_frames_in_prompt=4,
-                max_shared_var_related_functions=20,
-                min_key_read_related_functions=2,
-                use_ctags_index=False,
-                include_memory_in_05=False,
-                external_agent_evaluation=False,
-                code_context_timeout_sec=360,
-                find_source_timeout_sec=600,
-                plugin_modules=[],
-                output_file=None,
-                print_full_report=False,
-            )
+            from core.context.context_engine import DEFAULT_AGENT_ROUNDS
+            args = build_parser().parse_args([
+                "--crash-log-file", crash_path, "--prompt-mode", "analysis",
+                "--library-dir", "/tmp/lib", "--no-apply-ai-fixes",
+                "--no-use-ctags-index", "--max-context-requests-per-round", "5",
+            ])
             record = _build_run_request_record(
                 args,
                 crash_log_content="demo crash",
@@ -128,7 +104,7 @@ class TestCliReplayAndStreaming(unittest.TestCase):
             self.assertEqual(record["schema_version"], 2)
             self.assertEqual(record["crash_input"]["source"], "file")
             self.assertEqual(record["effective_parameters"]["agent_loop"], "context_loop")
-            self.assertEqual(record["effective_parameters"]["max_agent_rounds"], 5)
+            self.assertEqual(record["effective_parameters"]["max_agent_rounds"], DEFAULT_AGENT_ROUNDS)
             self.assertTrue(record["effective_parameters"]["streaming"])
             self.assertFalse(
                 record["effective_parameters"]["external_agent_evaluation"]
@@ -178,7 +154,42 @@ class TestCliReplayAndStreaming(unittest.TestCase):
         self.assertIn("--no-apply-ai-fixes", argv)
         self.assertIn("--streaming", argv)
         self.assertIn("--external-agent-evaluation", argv)
+        self.assertNotIn("--intel-profile", argv)  # historical records had no profile
         self.assertFalse(cleanup_paths)
+
+    def test_fast_profile_and_effective_limits_survive_replay(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args([
+            "--crash-log-file", "/tmp/demo.crash", "--scope", "gen_prompt_only",
+            "--intel-profile", "fast", "--max-symbol-only-rescues", "0",
+            "--max-shared-var-related-functions", "80",
+            "--max-crash-caller-search-files", "300", "--find-source-timeout-sec", "3",
+        ])
+
+        def snapshot(options):
+            return _build_run_request_record(
+                options, crash_log_content="demo", scope=options.scope, code_roots=[],
+                crash_log_source="file", crash_log_value=options.crash_log_file,
+            )
+
+        record = snapshot(args)
+        params = record["effective_parameters"]
+        self.assertEqual(params["max_shared_var_related_functions"], 6)
+        self.assertEqual(params["max_crash_caller_search_files"], 64)
+        self.assertEqual(params["max_symbol_only_rescues"], 0)
+        self.assertEqual(params["find_source_timeout_sec"], 3)
+        self.assertFalse(params["use_filename_index"])
+        argv, _ = _build_replay_argv_from_record(record)
+        replay = parser.parse_args(argv)
+        self.assertEqual(replay.intel_profile, "fast")
+        self.assertEqual(snapshot(replay)["effective_parameters"], params)
+
+    def test_interactive_state_honors_explicit_profile(self) -> None:
+        from cli.api import interactive_state_to_argv
+        state = {"crash_log": "/tmp/demo.crash", "intel_profile": "fast"}
+        for convert in (_interactive_state_to_argv, interactive_state_to_argv):
+            with self.subTest(convert=convert):
+                self.assertEqual(build_parser().parse_args(convert(state)).intel_profile, "fast")
 
     def test_write_cli_report_summarizes_execution_diagnostics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
 
 from tools.appfreeze.core import analyze_appfreeze, classify_freeze_type, cluster_stack_samples, compare_block_vs_busy, detect_dependency_cycles, parse_binder_text, parse_system_load
 from tools.appfreeze.tool import AppFreezeDiagnosisTool
-from tool_system.registry import ToolAndWorkflowRegistry
+from core.orchestration.registry import ToolAndWorkflowRegistry
 from tools import register_all_tools
 
 

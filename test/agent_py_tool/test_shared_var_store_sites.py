@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.code_locator import CodeLocatorService, LocatorConfig
+from core.services.code_locator import CodeLocatorService, LocatorConfig
 from tools._prompt_context_filter import _MUST_TAGS, _record_bucket
 
 
@@ -106,7 +106,7 @@ class TestSharedVarStoreSites(unittest.TestCase):
 
     def test_forbidden_live_getrendersteps_patch(self):
         """只锁指针仍拷 live getter 的容器返回补丁必须被拒绝。"""
-        from services.code_fixer import is_forbidden_patch
+        from core.services.code_fixer import is_forbidden_patch
 
         bad = (
             "Array<RenderStep> DemoEngineControl::GetDrawSteps() {\n"

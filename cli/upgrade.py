@@ -166,7 +166,7 @@ def detect_install_context() -> InstallContext:
 def is_rag_runtime_available() -> bool:
     """粗略判断当前环境是否具备 RAG 运行时依赖。"""
     try:
-        from rag.runtime import get_ai_stability_analyzer_class
+        from core.rag.runtime import get_ai_stability_analyzer_class
 
         return get_ai_stability_analyzer_class() is not None
     except Exception:

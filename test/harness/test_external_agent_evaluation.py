@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from cli.main import _write_cli_report
-from services.external_agent_evaluation import build_external_agent_comparison, build_external_agent_evaluation
+from core.evaluation.external_agent_evaluation import build_external_agent_comparison, build_external_agent_evaluation
 
 
 class ExternalAgentEvaluationTests(unittest.TestCase):

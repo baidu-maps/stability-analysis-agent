@@ -8,7 +8,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCAN_PATHS = (
     REPO_ROOT / "cli" / "native_leak.py",
-    REPO_ROOT / "services" / "repair_actions.py",
+    REPO_ROOT / "core" / "actions" / "repair_actions.py",
     REPO_ROOT / "tools" / "crash_diagnosis" / "disassembly_gate.py",
 )
 

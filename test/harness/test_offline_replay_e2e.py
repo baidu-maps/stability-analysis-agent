@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tool_system.llm.llm_adapter import ReplayLLMAdapter
+from core.orchestration.llm.llm_adapter import ReplayLLMAdapter
 
 
 class OfflineReplayE2ETests(unittest.TestCase):

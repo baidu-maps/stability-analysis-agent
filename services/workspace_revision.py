@@ -1,31 +1,14 @@
-"""Stable workspace fingerprints for Git and non-Git source roots."""
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Compatibility shim: services.workspace_revision -> core.services.workspace_revision (P2 core/adapters migration)."""
+
 from __future__ import annotations
 
-import hashlib
-import os
-import subprocess
-from pathlib import Path
-from typing import Optional, Sequence, Tuple
+from core.services.workspace_revision import *  # noqa: F401,F403
+
+_impl = __import__("core.services.workspace_revision", fromlist=["_"])
 
 
-def workspace_revisions(code_roots: Sequence[str]) -> Tuple[Optional[str], Optional[str]]:
-    roots = [Path(str(root)).expanduser().resolve() for root in code_roots or [] if str(root).strip()]
-    source_parts = []
-    for root in roots:
-        try:
-            git = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
-            if git.returncode == 0:
-                source_parts.append(git.stdout.strip())
-                continue
-        except OSError:
-            pass
-        for dirpath, _, filenames in os.walk(root):
-            for name in sorted(filenames):
-                path = Path(dirpath) / name
-                try:
-                    stat = path.stat()
-                    source_parts.append(f"{path}:{stat.st_size}:{stat.st_mtime_ns}")
-                except OSError:
-                    continue
-    source = hashlib.sha256("\n".join(source_parts).encode()).hexdigest() if source_parts else None
-    return source, source
+def __getattr__(name):
+    """Forward any attribute (including underscore names) to the real module."""
+    return getattr(_impl, name)

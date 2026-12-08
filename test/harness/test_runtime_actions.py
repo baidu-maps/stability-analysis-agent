@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from services.runtime_actions import ApprovalBinding, RuntimeAction, RuntimeActionExecutor
+from core.actions.runtime_actions import ApprovalBinding, RuntimeAction, RuntimeActionExecutor
 
 
 def _granted_approval(**overrides):
@@ -33,7 +33,7 @@ def _binding(**overrides):
 
 class RuntimeActionApprovalTests(unittest.TestCase):
     def test_schema_violation_is_traced_and_checkpointed(self):
-        from tool_system.runtime import RunTrace, RuntimeState
+        from core.orchestration.runtime import RunTrace, RuntimeState
 
         state = RuntimeState()
         trace = RunTrace("schema-test")
@@ -45,7 +45,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
         self.assertTrue(state.checkpoints)
 
     def test_command_must_be_argv_list(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -54,7 +54,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
             executor.execute("verify", {"artifact_dir": "/tmp", "verification": {"command": "make test"}})
 
     def test_paths_must_stay_under_authorized_workspace(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -72,7 +72,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
             )
 
     def test_report_artifacts_may_use_explicit_report_root(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -90,7 +90,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
         self.assertTrue(result["ok"])
 
     def test_consumed_approval_is_rejected(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -112,7 +112,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
             )
 
     def test_granted_approval_requires_binding(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -134,7 +134,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
             )
 
     def test_granted_approval_with_binding_is_accepted(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -157,7 +157,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
         self.assertTrue(result["success"])
 
     def test_expired_approval_is_rejected(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)
@@ -180,7 +180,7 @@ class RuntimeActionApprovalTests(unittest.TestCase):
             )
 
     def test_fingerprint_mismatch_is_rejected(self):
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         state = RuntimeState()
         executor = RuntimeActionExecutor(state=state)

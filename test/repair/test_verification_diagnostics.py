@@ -1,6 +1,6 @@
 import unittest
 
-from services.verification import parse_verification_diagnostics, verification_observation
+from core.evaluation.verification import parse_verification_diagnostics, verification_observation
 
 
 class VerificationDiagnosticsTests(unittest.TestCase):

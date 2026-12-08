@@ -208,3 +208,6 @@ examples/crash_cases/**/mk/*_crash_test
 
 # output/ — unified build artifacts (PyPI + CLI binary/release), not tracked
 output/
+
+# knowledge/runtime/ — 运行期知识产物（候选池/记忆/台账），不跟踪
+knowledge/runtime/

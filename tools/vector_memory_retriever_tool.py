@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
-from rag.memory_retriever import collect_memory_context
+from core.actions.tool import BaseTool, ToolDefinition
+from core.rag.memory_retriever import collect_memory_context
 
 
 class VectorMemoryRetrieverTool(BaseTool):

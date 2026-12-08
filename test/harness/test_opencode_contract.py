@@ -1,10 +1,10 @@
 import unittest
 
-from services.context_parts import ContextPart, parts_from_evidence
-from services.policy import PolicyEngine
-from services.verification import parse_verification_diagnostics
-from tool_system.runtime import RuntimeState
-from services.runtime_actions import RuntimeAction, RuntimeActionExecutor
+from core.context.context_parts import ContextPart, parts_from_evidence
+from core.actions.policy import PolicyEngine
+from core.evaluation.verification import parse_verification_diagnostics
+from core.orchestration.runtime import RuntimeState
+from core.actions.runtime_actions import RuntimeAction, RuntimeActionExecutor
 
 
 class OpenCodeContractTests(unittest.TestCase):

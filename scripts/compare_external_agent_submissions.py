@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from services.external_agent_evaluation import build_external_agent_comparison
+from core.evaluation.external_agent_evaluation import build_external_agent_comparison
 
 
 def main() -> int:

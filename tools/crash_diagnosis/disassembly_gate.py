@@ -125,7 +125,7 @@ def maybe_run_disassembly(
 
     # --- 执行 ---
     try:
-        from services.tool_invoke import invoke_tool
+        from core.actions.tool_invoke import invoke_tool
 
         def _disassemble(_name: str, _payload: Dict[str, Any]) -> Dict[str, Any]:
             return {"_disassembly_result": tool.disassemble_around_pc(binary_path, pc_for_tool)}

@@ -2,10 +2,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.action_security import ActionSecurityAnalyzer
-from services.context_compactor import ContextCompactor
-from services.workspace_revision import workspace_revisions
-from tool_system.runtime import RunTrace, RuntimeState
+from core.actions.action_security import ActionSecurityAnalyzer
+from core.context.context_compactor import ContextCompactor
+from core.services.workspace_revision import workspace_revisions
+from core.orchestration.runtime import RunTrace, RuntimeState
 
 
 class OpenHandsAlignmentTests(unittest.TestCase):

@@ -8,19 +8,19 @@ import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-from services.agent_context_loop import CallableContextLoopHooks, ContextLoopConfig, run_agent_context_loop
-from services.context_engine import (
+from core.reasoning.agent_context_loop import CallableContextLoopHooks, ContextLoopConfig, run_agent_context_loop
+from core.context.context_engine import (
     CallableContextResolver,
     ContextEngine,
     ContextEngineConfig,
     ContextResolverRegistry,
 )
-from services.fix_format_completeness import (
+from core.evaluation.fix_format_completeness import (
     analysis_has_class_skeleton_fix_fence,
     invented_sync_members_in_fix,
     should_revise_for_fix_format,
 )
-from tool_system.runtime import RunTrace
+from core.orchestration.runtime import RunTrace
 
 
 class FixFormatCompletenessTests(unittest.TestCase):
@@ -140,7 +140,9 @@ class DemoMapOperator {
         self.assertEqual(calls["llm"], 2)
         self.assertIn("需人工", out.analysis_text)
         events = [item.get("event") for item in trace.events]
-        self.assertIn("agent.fix_format_revision", events)
+        self.assertIn("agent.gate_revision", events)
+        failed = [f["gate"] for f in out.evaluation["rounds"][0]["findings"] if f["status"] == "failed"]
+        self.assertIn("fix_format", failed)
 
 
 if __name__ == "__main__":

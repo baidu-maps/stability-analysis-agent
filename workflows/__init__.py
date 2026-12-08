@@ -27,7 +27,7 @@ _LAZY_CLASS_NAMES = frozenset(__all__) - {"register_all_workflows"}
 
 def register_all_workflows(registry=None):
     """注册所有内置工作流到注册表（延迟导入，避免启动时加载 RAG/ML 依赖）。"""
-    from tool_system import get_registry, Priority
+    from core.orchestration import get_registry, Priority
 
     from .crash_analysis_workflow import (
         AndroidCrashAnalyzeWorkflow,

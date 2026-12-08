@@ -61,7 +61,7 @@ def interactive_state_to_argv(state: Dict[str, Any]) -> List[str]:
     将交互采集得到的 state 转为与 `sa-agent` 等价的 argv 片段（不含程序名）。
 
     state 键与 `collect_interactive_run_state()` 返回值一致：
-    crash_log, library_dir, code_roots, engine, scope
+    crash_log, library_dir, code_roots, engine, scope；可传 intel_profile 选择源码检索档位。
     """
     argv: List[str] = [
         "--crash-log-file",
@@ -79,6 +79,8 @@ def interactive_state_to_argv(state: Dict[str, Any]) -> List[str]:
     scope = _resolve_state_scope(state)
     if scope != "full":
         argv.extend(["--scope", scope])
+    if state.get("intel_profile"):
+        argv.extend(["--intel-profile", str(state["intel_profile"])])
     prompt_mode = str(state.get("prompt_mode") or "").strip()
     if prompt_mode in {"analysis", "fix"} and prompt_mode != "fix":
         argv.extend(["--prompt-mode", prompt_mode])

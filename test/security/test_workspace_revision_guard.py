@@ -2,8 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.file_context_tracker import FileContextTracker
-from services.workspace_revision import workspace_revisions
+from core.memory.file_context_tracker import FileContextTracker
+from core.services.workspace_revision import workspace_revisions
 
 
 class WorkspaceRevisionGuardTests(unittest.TestCase):

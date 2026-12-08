@@ -1,7 +1,7 @@
 import unittest
 
-from services.context_compactor import ContextCompactor
-from services.context_parts import ContextPart
+from core.context.context_compactor import ContextCompactor
+from core.context.context_parts import ContextPart
 
 
 class ContextCompactionAtomicityTests(unittest.TestCase):

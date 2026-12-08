@@ -4,10 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.context_observation_resolver import build_context_resolver_registry
-from services.context_repo_search_resolver import GrepContextResolver, ReadFileContextResolver
-from services.context_request_contract import format_context_resolution, parse_context_requests
-from services.context_source_resolver import CodeContextRequestResolver
+from core.context.context_observation_resolver import build_context_resolver_registry
+from core.context.context_repo_search_resolver import GrepContextResolver, ReadFileContextResolver
+from core.context.context_request_contract import format_context_resolution, parse_context_requests
+from core.context.context_source_resolver import CodeContextRequestResolver
 
 
 class RepoSearchContextResolverTests(unittest.TestCase):

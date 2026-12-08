@@ -12,7 +12,7 @@ if str(ROOT) not in sys.path:
 from tools.cpp_crash.core import classify_stack_layers, diagnose_cpp_crash, extract_cpp_evidence, match_cpp_fault_modes
 from tools.cpp_crash.hints import match_crash_hints
 from tools.cpp_crash.tool import CppCrashDiagnosisTool
-from tool_system.registry import ToolAndWorkflowRegistry
+from core.orchestration.registry import ToolAndWorkflowRegistry
 from tools import register_all_tools
 
 

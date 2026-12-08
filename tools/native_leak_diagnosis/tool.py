@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from tool_system import BaseTool, ToolDefinition
+from core.orchestration import BaseTool, ToolDefinition
 
 from .core import analyze_native_leak_bundle
 

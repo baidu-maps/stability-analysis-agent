@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.agent_output_parser import parse_agent_decision
-from services.context_request_contract import format_context_resolution
-from services.context_source_resolver import CodeContextRequestResolver
+from core.reasoning.agent_output_parser import parse_agent_decision
+from core.context.context_request_contract import format_context_resolution
+from core.context.context_source_resolver import CodeContextRequestResolver
 
 
 class ClassContextRequestTests(unittest.TestCase):

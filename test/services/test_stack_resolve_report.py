@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.stack_resolve_report import (
+from core.output.stack_resolve_report import (
     build_parse_stack_only_markdown,
     format_addr2line_detail,
 )

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from tool_system import BaseTool, Priority, ToolDefinition, register_tool
+from core.orchestration import BaseTool, Priority, ToolDefinition, register_tool
 
 
 @register_tool(priority=Priority.EXTENSION)

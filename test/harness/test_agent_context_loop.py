@@ -3,22 +3,23 @@ from __future__ import annotations
 import unittest
 from contextlib import contextmanager
 from types import SimpleNamespace
+from unittest import mock
 
-from services.agent_context_loop import CallableContextLoopHooks, ContextLoopConfig, run_agent_context_loop
-from services.analyze_llm import (
+from core.reasoning.agent_context_loop import CallableContextLoopHooks, ContextLoopConfig, run_agent_context_loop
+from core.reasoning.analyze_llm import (
     analysis_token_attempts,
     announce_llm_send,
     format_llm_send_line,
     output_looks_truncated,
     reset_llm_send_baseline,
 )
-from services.context_engine import (
+from core.context.context_engine import (
     CallableContextResolver,
     ContextEngine,
     ContextEngineConfig,
     ContextResolverRegistry,
 )
-from tool_system.runtime import RunTrace
+from core.orchestration.runtime import RunTrace
 
 
 class AgentContextLoopTests(unittest.TestCase):
@@ -137,6 +138,109 @@ class AgentContextLoopTests(unittest.TestCase):
         self.assertEqual(out.context_session.get("status"), "degraded")
         events = [item.get("event") for item in trace.events]
         self.assertIn("agent.schema_degraded", events)
+
+    def test_ready_knowledge_ranges_stop_further_fetches(self):
+        """行窗已经齐时，模型再要类声明也不再读，下一轮要求 propose_fix。"""
+        prompt = """
+## 函数源码
+#### 函数源码: /repo/core/src/common/thread_pool/thread_pool.cpp:237-267
+- 文件: /repo/core/src/common/thread_pool/thread_pool.cpp
+- 行号范围: 237～267
+void ThreadPool::expand_pool(size_t new_size) { keep(); }
+
+## 代码库领域知识
+- `core/src/common/thread_pool/thread_pool.cpp` 第 237–267 行：`ThreadPool::expand_pool`
+"""
+        texts = [
+            '{"agent_can_fetch_more": true}',
+            "需要修改的函数（必改）\nvoid ThreadPool::expand_pool(size_t new_size) { keep(); }\n"
+            '{"next_action": {"kind": "propose_fix"}}',
+        ]
+        parses = [
+            {
+                "context_requests": [{
+                    "type": "class",
+                    "symbol": "threadpool_base::ThreadPool",
+                    "reason": "need declaration",
+                }],
+                "agent_can_fetch_more": True,
+                "requested_more": True,
+                "has_control_contract": True,
+                "next_action": {},
+            },
+            {
+                "context_requests": [],
+                "agent_can_fetch_more": False,
+                "requested_more": False,
+                "has_control_contract": True,
+                "next_action": {"kind": "propose_fix"},
+            },
+        ]
+        seen = []
+        calls = {"llm": 0, "resolve": 0}
+
+        def call_llm(current, *, round_index):
+            del round_index
+            calls["llm"] += 1
+            seen.append(current)
+            idx = min(calls["llm"] - 1, len(texts) - 1)
+            return SimpleNamespace(content=texts[idx]), current
+
+        def parse_requests(_analysis_text):
+            idx = max(0, min(calls["llm"] - 1, len(parses) - 1))
+            return dict(parses[idx])
+
+        def resolve_request(request):
+            calls["resolve"] += 1
+            return {"success": True, "request": request}
+
+        @contextmanager
+        def around_resolve(_round_index):
+            yield
+
+        hooks = CallableContextLoopHooks(
+            call_llm=call_llm,
+            on_evidence=lambda resolved, round_index: None,
+            around_resolve=around_resolve,
+        )
+        registry = ContextResolverRegistry(
+            CallableContextResolver(request_type, resolve_request)
+            for request_type in ("function", "field", "references", "callers", "class")
+        )
+        engine = ContextEngine(ContextEngineConfig(), registry, decision_parser=parse_requests)
+
+        class _Accept:
+            """测试用门禁：一律接受。"""
+
+            def evaluate(self, subject, rounds_left=0):
+                """接受本轮。"""
+                del subject, rounds_left
+                return SimpleNamespace(
+                    action="accept",
+                    reason="ok",
+                    result=SimpleNamespace(failures=[], score=1, feedback=lambda: ""),
+                )
+
+            def summary(self, final=False):
+                """返回通过。"""
+                del final
+                return {"status": "passed"}
+
+        out = run_agent_context_loop(
+            config=ContextLoopConfig(
+                max_rounds=4,
+                agent_loop_mode="context_loop",
+                evaluation=_Accept(),
+            ),
+            hooks=hooks,
+            initial_prompt=prompt,
+            context_engine=engine,
+        )
+        self.assertEqual(calls["resolve"], 0)
+        self.assertEqual(calls["llm"], 2)
+        self.assertIn("void ThreadPool::expand_pool", seen[1])
+        self.assertIn("propose_fix", seen[1])
+        self.assertIn("propose_fix", out.analysis_text)
 
     def test_invalid_schema_final_with_control_contract_becomes_model_final(self):
         """Final analysis after a schema miss should not block repair via invalid_schema."""
@@ -755,7 +859,7 @@ class AgentContextLoopTests(unittest.TestCase):
 
     def test_stop_reason_truncation_escalates_and_keeps_best_text(self):
         """网关报 max_tokens 截断时直接升到最高档，最后保留正文最长的那次回答。"""
-        from services.analyze_llm import ANALYSIS_OUTPUT_TOKEN_CEILING, call_analyze_llm_with_retries
+        from core.reasoning.analyze_llm import ANALYSIS_OUTPUT_TOKEN_CEILING, call_analyze_llm_with_retries
 
         replies = [
             SimpleNamespace(content="", usage={"completion_tokens": 2894}, metadata={"stop_reason": "max_tokens"}),
@@ -777,7 +881,7 @@ class AgentContextLoopTests(unittest.TestCase):
 
     def test_stop_reason_truncation_lowers_effort_when_supported(self):
         """支持 effort 的接口截断后改为 effort=low 重试，最高档仍截断就收下结果。"""
-        from services.analyze_llm import ANALYSIS_OUTPUT_TOKEN_CEILING, call_analyze_llm_with_retries
+        from core.reasoning.analyze_llm import ANALYSIS_OUTPUT_TOKEN_CEILING, call_analyze_llm_with_retries
 
         seen = []
 
@@ -794,9 +898,9 @@ class AgentContextLoopTests(unittest.TestCase):
         self.assertEqual(seen, [(12288, None), (ANALYSIS_OUTPUT_TOKEN_CEILING, "low")])
         self.assertEqual(response.content, "完整报告")
 
-    def test_apply_ai_fixes_presets_low_effort_and_skips_retry_budget(self):
-        """自动改码首轮默认 effort=low；截断重试带 count_against_budget=False。"""
-        from services.analyze_llm import (
+    def test_apply_ai_fixes_presets_low_effort_and_counts_retry_budget(self):
+        """自动改码默认effort=low；真实重试不豁免预算。"""
+        from core.reasoning.analyze_llm import (
             ANALYSIS_OUTPUT_TOKEN_CEILING,
             call_analyze_llm_with_retries,
             resolve_initial_analysis_effort,
@@ -828,12 +932,12 @@ class AgentContextLoopTests(unittest.TestCase):
         self.assertEqual(seen[0].get("effort"), "low")
         self.assertNotIn("count_against_budget", seen[0])
         self.assertEqual(seen[1].get("effort"), "low")
-        self.assertEqual(seen[1].get("count_against_budget"), False)
+        self.assertNotIn("count_against_budget", seen[1])
         self.assertEqual(seen[1].get("max_tokens"), ANALYSIS_OUTPUT_TOKEN_CEILING)
 
     def test_complete_stop_reason_accepts_answer_without_retry(self):
         """stop_reason 为 end_turn 时即使输出接近上限也不重发。"""
-        from services.analyze_llm import call_analyze_llm_with_retries
+        from core.reasoning.analyze_llm import call_analyze_llm_with_retries
 
         seen = []
 
@@ -852,7 +956,7 @@ class AgentContextLoopTests(unittest.TestCase):
         """网关只回思考且正文为字面量引号时，正文按空处理并带出 stop_reason。"""
         import json
 
-        from tool_system.llm.llm_adapter import DirectLLMAdapter
+        from core.orchestration.llm.llm_adapter import DirectLLMAdapter
 
         adapter = DirectLLMAdapter.__new__(DirectLLMAdapter)
         adapter.config = {"provider": "baidu_one_api"}
@@ -869,6 +973,156 @@ class AgentContextLoopTests(unittest.TestCase):
         self.assertEqual(response.metadata["stop_reason"], "max_tokens")
         self.assertEqual(response.metadata["thinking_chars"], 50)
         self.assertTrue(adapter.supports_effort)
+
+    def test_propose_fix_applyability_gate_triggers_revision_then_ready(self):
+        """dry-run 提取失败时续一轮；第二轮通过后门禁后仍 ready_to_fix。"""
+        fence = (
+            "### `Foo.cpp`\n"
+            "```cpp\n"
+            "void Foo::Bar() {\n"
+            "    return;\n"
+            "}\n"
+            "```\n"
+        )
+        control = '{"agent_can_fetch_more": false, "next_action": {"kind": "propose_fix"}}'
+        hooks, calls, engine = self._hooks(
+            parse_result={
+                "context_requests": [],
+                "agent_can_fetch_more": False,
+                "next_action": {"kind": "propose_fix", "reason": "ready"},
+                # raw_payload 需带 next_action；ContextEngine 从 raw 归一化 next_action。
+                "raw_payload": {
+                    "agent_can_fetch_more": False,
+                    "next_action": {"kind": "propose_fix", "reason": "ready"},
+                },
+            },
+            llm_texts=[fence + control, fence + control],
+        )
+        engine.apply_ai_fixes = True
+        engine.code_context = {"graph": {"nodes": []}}
+        gate_calls = {"n": 0}
+
+        def fake_gate(**_kwargs):
+            gate_calls["n"] += 1
+            if gate_calls["n"] == 1:
+                return {
+                    "ok": False,
+                    "reason": "missing_required",
+                    "detail": "1 个必改函数未提取到",
+                    "missing_required": [
+                        {"file": "Foo.cpp", "function_signature": "void Foo::Bar()"}
+                    ],
+                    "extracted_count": 0,
+                    "required_target_count": 1,
+                }
+            return None
+
+        trace = RunTrace("fix-applyability")
+        with mock.patch(
+            "core.reasoning.agent_context_loop.should_revise_for_applyability",
+            side_effect=fake_gate,
+        ):
+            out = run_agent_context_loop(
+                config=ContextLoopConfig(max_rounds=4, agent_loop_mode="context_loop"),
+                hooks=hooks,
+                initial_prompt="start",
+                trace=trace,
+                context_engine=engine,
+            )
+        self.assertEqual(out.termination_reason, "ready_to_fix")
+        self.assertEqual(calls["llm"], 2)
+        # 每次想结束都要过门禁：第一轮失败续轮，第二轮复检通过后 ready_to_fix。
+        self.assertEqual(gate_calls["n"], 2)
+        events = [item.get("event") for item in trace.events]
+        self.assertIn("agent.gate_revision", events)
+        self.assertEqual(out.evaluation["status"], "passed")
+        first = out.evaluation["rounds"][0]
+        self.assertEqual(first["action"], "revise")
+        self.assertIn("patch_applyability", [f["gate"] for f in first["findings"] if f["status"] == "failed"])
+
+    def test_propose_fix_without_apply_skips_applyability_gate(self):
+        """未开启 apply_ai_fixes 时，propose_fix 不走 dry-run 门禁。"""
+        hooks, calls, engine = self._hooks(
+            parse_result={
+                "context_requests": [],
+                "agent_can_fetch_more": False,
+                "next_action": {"kind": "propose_fix", "reason": "ready"},
+            },
+            llm_texts=[
+                '```cpp\nvoid Foo::Bar(){return;}\n```\n'
+                '{"agent_can_fetch_more": false, "next_action": {"kind": "propose_fix"}}'
+            ],
+        )
+        with mock.patch(
+            "core.reasoning.agent_context_loop.should_revise_for_applyability",
+            return_value={
+                "ok": False,
+                "reason": "missing_required",
+                "missing_required": [],
+                "extracted_count": 0,
+                "required_target_count": 1,
+            },
+        ) as patched:
+            out = run_agent_context_loop(
+                config=ContextLoopConfig(max_rounds=3, agent_loop_mode="context_loop"),
+                hooks=hooks,
+                initial_prompt="start",
+                context_engine=engine,
+            )
+        self.assertEqual(out.termination_reason, "ready_to_fix")
+        self.assertEqual(calls["llm"], 1)
+        patched.assert_not_called()
+
+
+class FixApplyabilityGateTests(unittest.TestCase):
+    """dry-run 提取门禁的纯函数行为。"""
+
+    def test_skip_without_code_context(self) -> None:
+        """无 code_context 时跳过，不误拦。"""
+        from core.evaluation.fix_applyability_gate import dry_run_extract_fix
+
+        gate = dry_run_extract_fix("```cpp\nvoid Foo::Bar(){}\n```", None)
+        self.assertTrue(gate["ok"])
+        self.assertTrue(gate["skipped"])
+
+    def test_feedback_lists_missing_functions(self) -> None:
+        """续轮反馈包含缺失函数与权威 JSON 要求。"""
+        from core.evaluation.fix_applyability_gate import build_applyability_revision_feedback
+
+        text = build_applyability_revision_feedback(
+            {
+                "reason": "missing_required",
+                "detail": "缺补丁",
+                "missing_required": [
+                    {"file": "Foo.cpp", "function_signature": "void Foo::Bar()"}
+                ],
+            }
+        )
+        self.assertIn("missing_required", text)
+        self.assertIn("Foo::Bar", text)
+        self.assertIn("fix_edits", text)
+
+    def test_dry_run_rejects_named_fix_without_patch(self) -> None:
+        """点名了必改函数但没有任何可提取补丁时 dry-run 失败。"""
+        from core.evaluation.fix_applyability_gate import dry_run_extract_fix
+
+        code_context = {
+            "graph": {
+                "nodes": [
+                    {
+                        "type": "function",
+                        "file": "/tmp/Foo.cpp",
+                        "signature": "void Foo::Bar()",
+                        "snippet": ["void Foo::Bar() {", "  return;", "}"],
+                    }
+                ]
+            }
+        }
+        analysis = "根因：空指针。需要修改的函数：`void Foo::Bar()`。未给出修复代码。"
+        gate = dry_run_extract_fix(analysis, code_context)
+        self.assertFalse(gate.get("skipped"))
+        self.assertFalse(gate.get("ok"))
+        self.assertIn(gate.get("reason"), {"missing_required", "extracted_count_zero"})
 
 
 if __name__ == "__main__":

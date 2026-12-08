@@ -1,10 +1,10 @@
 import tempfile
 import unittest
 
-from services.verification import VerificationRequest, create_verification_provider
-from services.verification_baseline import compare_verification_runs
-from services.verification_profile import VerificationProfile, normalize_verification_config
-from services.verification_plan import build_reproduction_plan, capabilities_from_profile
+from core.evaluation.verification import VerificationRequest, create_verification_provider
+from core.evaluation.verification_baseline import compare_verification_runs
+from core.evaluation.verification_profile import VerificationProfile, normalize_verification_config
+from core.evaluation.verification_plan import build_reproduction_plan, capabilities_from_profile
 
 
 class VerificationProfileTests(unittest.TestCase):

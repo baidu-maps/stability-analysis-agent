@@ -39,14 +39,14 @@ DEFAULT_REPORT_DIR = PROJECT_ROOT / "reports"
 sys.path.insert(0, str(PROJECT_ROOT))
 sys.path.insert(0, str(PROJECT_ROOT.parent))
 
-from protocol.models import (
+from core.protocol.models import (
     RunEvent,
     RunRequest,
     RunResult,
     normalize_run_code_roots,
     run_request_from_dict,
 )
-from protocol.version import PROTOCOL_VERSION
+from core.protocol.version import PROTOCOL_VERSION
 
 IDEMPOTENCY_TTL_SEC = 7200
 _IDEMPOTENCY_LOCK = threading.Lock()
@@ -249,7 +249,8 @@ class RecordingEventQueue(DropOldestQueue):
 
     def put(self, item: Any, block: bool = True, timeout: Optional[float] = None) -> None:
         if isinstance(item, RunEvent):
-            item = RunEvent(item.run_id, item.type, item.data, seq=len(self.owner.event_log) + 1)
+            seq = max((int(x.seq or 0) for x in self.owner.event_log), default=0) + 1
+            item = RunEvent(item.run_id, item.type, item.data, seq=seq)
             self.owner.event_log.append(item)
             del self.owner.event_log[:-512]
             _persist_run_event(self.owner)
@@ -277,7 +278,7 @@ def _resolve_tool_system_engine(engine: Optional[str]) -> str:
 
 
 def _build_ts_agent_runtime(engine: str):
-    from tool_system import (
+    from core.orchestration import (
         ToolAndWorkflowRegistry, SystemConfig, LLMConfig,
         ToolConfig, WorkflowConfig, ConfigDrivenExecutor,
         LLMAdapterFactory, register_all_tools_and_workflows, AgentRuntime,
@@ -397,7 +398,7 @@ class RunState:
         self.events = RecordingEventQueue(self, max(1, maxsize))
 
     def runtime_core(self) -> Any:
-        from tool_system.runtime import RuntimeState
+        from core.orchestration.runtime import RuntimeState
 
         payload = self.runtime_state if isinstance(self.runtime_state, dict) else {}
         if not payload:
@@ -483,7 +484,7 @@ def _map_logical_transport_status(logical_status: str) -> str:
 def _runtime_payload_transition(payload: Optional[Dict[str, Any]], stage: str, *,
                                 status: str, reason: Optional[str] = None) -> Dict[str, Any]:
     """Use core RuntimeState as the only lifecycle state transition owner."""
-    from tool_system.runtime import RuntimeState
+    from core.orchestration.runtime import RuntimeState
 
     original = dict(payload or {})
     state = RuntimeState.from_dict(original)
@@ -498,7 +499,7 @@ def _runtime_payload_transition(payload: Optional[Dict[str, Any]], stage: str, *
 def _adopt_runtime_payload(run: RunState, payload: Optional[Dict[str, Any]]) -> None:
     if not isinstance(payload, dict):
         return
-    from tool_system.runtime import RuntimeState
+    from core.orchestration.runtime import RuntimeState
 
     normalized = RuntimeState.from_dict(payload).to_dict()
     for key, value in payload.items():
@@ -515,7 +516,7 @@ class RunManager:
 
     def _restore_persisted_runs(self) -> None:
         try:
-            from services.run_store import load_snapshots
+            from core.memory.run_store import load_snapshots
             for item in load_snapshots():
                 # Only resumable runs are restored. Finished runs remain useful
                 # on disk for audit but must not repopulate daemon memory.
@@ -588,7 +589,7 @@ RUNS = RunManager()
 
 def _persist_run_state(run: RunState) -> None:
     try:
-        from services.run_store import save_snapshot
+        from core.memory.run_store import save_snapshot
         save_snapshot(run)
     except Exception:
         # Persistence must not take down the analysis process.
@@ -1308,6 +1309,12 @@ def _build_cli_cmd(req: RunRequest) -> Tuple[list, Optional[str]]:
         cmd += ["--max-context-requests-per-round", str(int(req.max_context_requests_per_round))]
 
     _append_store_true(cmd, "--optimized", bool(req.optimized), bool(getattr(defaults, "optimized", False)))
+    _append_store_true(
+        cmd, "--summarize-history", bool(req.summarize_history), bool(getattr(defaults, "summarize_history", False)),
+    )
+    _append_store_true(
+        cmd, "--function-calling", bool(req.function_calling), bool(getattr(defaults, "function_calling", False)),
+    )
     if req.streaming is True:
         cmd += ["--streaming"]
     elif req.streaming is False:
@@ -1445,6 +1452,12 @@ def _build_cli_cmd(req: RunRequest) -> Tuple[list, Optional[str]]:
     )
     if bool(req.use_ctags_index) != bool(getattr(defaults, "use_ctags_index", True)):
         cmd += ["--use-ctags-index" if req.use_ctags_index else "--no-use-ctags-index"]
+    _append_nondefault_value(
+        cmd,
+        "--intel-profile",
+        getattr(req, "intel_profile", None),
+        getattr(defaults, "intel_profile", None),
+    )
     _append_nondefault_value(
         cmd,
         "--max-sibling-member-functions",
@@ -1954,7 +1967,7 @@ def _restore_workspace_from_manifest(run: RunState) -> Any:
         path = PROJECT_ROOT / path
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        from services.git_worktree_manager import IsolatedCodeWorkspace, RepositoryWorktree
+        from core.services.git_worktree_manager import IsolatedCodeWorkspace, RepositoryWorktree
         repositories = [RepositoryWorktree(Path(x["repository"]), Path(x["worktree"]), str(x["base_commit"]))
                         for x in payload.get("repositories", [])]
         return IsolatedCodeWorkspace(str(payload["run_id"]), Path(payload["workspace_root"]),
@@ -1988,7 +2001,7 @@ def _restore_workspace_from_report(run: RunState) -> Any:
 
 def _post_fix_diagnosis(run: RunState) -> Dict[str, Any]:
     """Re-run deterministic diagnosis after a verified sync, without applying fixes."""
-    from services.post_fix_diagnosis import run_post_fix_diagnosis_from_request
+    from core.evaluation.post_fix_diagnosis import run_post_fix_diagnosis_from_request
 
     return run_post_fix_diagnosis_from_request(
         run.request,
@@ -2155,7 +2168,7 @@ def _run_public_dict(run: RunState) -> Dict[str, Any]:
         "links": _run_links(run.run_id),
     }
     try:
-        from services.run_snapshot import HarnessRunSnapshot
+        from core.memory.run_snapshot import HarnessRunSnapshot
 
         snapshot = HarnessRunSnapshot.from_daemon_run(run)
         payload["timeline_summary"] = snapshot.timeline_summary()
@@ -2171,7 +2184,7 @@ def _run_public_dict(run: RunState) -> Dict[str, Any]:
                 pass
         elif run.status in {"done", "success", "error", "failed"} and run.runtime_trace:
             try:
-                from services.evaluation import evaluate_report_dir
+                from core.evaluation.evaluation import evaluate_report_dir
 
                 payload["evaluation"] = evaluate_report_dir(report_dir).to_dict()
             except Exception:
@@ -2188,6 +2201,14 @@ def _result_public_dict(run: RunState) -> Dict[str, Any]:
     payload["completion_reason"] = run.completion_reason
     payload["verification"] = run.pending_verification
     payload["links"] = _run_links(run.run_id)
+    report_dir = _resolve_report_dir(run.report_dir)
+    if report_dir is not None:
+        from core.output.report import RunReport
+
+        run_report = RunReport.load(report_dir)
+        if run_report is not None:
+            payload["evaluation"] = run_report.evaluation
+            payload["verification_levels"] = run_report.verification_levels
     return _attach_report_failure_fields(run, payload)
 
 
@@ -2244,11 +2265,11 @@ def _respond_retry_stage(handler: BaseHTTPRequestHandler, run_id: str,
     workspace = run.pending_workspace or _restore_workspace_from_report(run)
     actual_source = actual_worktree = None
     if workspace is not None:
-        from services.git_worktree_manager import workspace_revision, workspace_source_revision
+        from core.services.git_worktree_manager import workspace_revision, workspace_source_revision
         actual_source = workspace_source_revision(workspace)
         actual_worktree = workspace_revision(workspace)
     elif run.request is not None:
-        from services.git_worktree_manager import revision_for_code_roots
+        from core.services.git_worktree_manager import revision_for_code_roots
         roots = normalize_run_code_roots(run.request)
         actual_source = revision_for_code_roots(roots, include_diff=False)
         actual_worktree = revision_for_code_roots(roots, include_diff=True)
@@ -2427,8 +2448,8 @@ def _respond_verification(handler: BaseHTTPRequestHandler, run_id: str,
             })
         if not run.report_dir:
             raise DaemonHttpError(HTTPStatus.CONFLICT, {"error": "verification_report_missing"})
-        from services.repair_pipeline import resume_verification_from_report
-        from tool_system.runtime import RunTrace
+        from core.services.repair_pipeline import resume_verification_from_report
+        from core.orchestration.runtime import RunTrace
 
         trace = RunTrace.from_dict(
             run.runtime_trace, run_id=run.run_id,
@@ -2507,7 +2528,7 @@ def _respond_tool_approval(handler: BaseHTTPRequestHandler, run_id: str) -> None
         tool_name = str(body.get("tool") or "").strip()
         if not tool_name:
             raise DaemonHttpError(HTTPStatus.BAD_REQUEST, {"error": "tool_name_required"})
-        from services.verification import consume_approval
+        from core.evaluation.verification import consume_approval
 
         fingerprint = str(body.get("fingerprint") or body.get("input_hash") or "").strip()
         if not fingerprint:
@@ -2544,8 +2565,8 @@ def _respond_tool_approval(handler: BaseHTTPRequestHandler, run_id: str) -> None
             _json_response(handler, HTTPStatus.OK, _run_public_dict(run) | {"tool_approval": {"status": "rejected", "approval": approval}})
             return
         if tool_name == "verify":
-            from tool_system.runtime import RunTrace
-            from services.repair_pipeline import resume_verification_from_report
+            from core.orchestration.runtime import RunTrace
+            from core.services.repair_pipeline import resume_verification_from_report
 
             pending_input = pending.get("input") if isinstance(pending.get("input"), dict) else {}
             verification_config = pending_input.get("verification")
@@ -2582,8 +2603,8 @@ def _respond_tool_approval(handler: BaseHTTPRequestHandler, run_id: str) -> None
             _persist_run_state(run)
             _json_response(handler, HTTPStatus.OK, _run_public_dict(run) | {"tool_approval": result_payload})
             return
-        from tool_system.runtime import RunTrace
-        from services.repair_pipeline import resume_tool_approval_from_report
+        from core.orchestration.runtime import RunTrace
+        from core.services.repair_pipeline import resume_tool_approval_from_report
 
         if not run.report_dir:
             raise DaemonHttpError(HTTPStatus.CONFLICT, {"error": "report_dir_missing"})
@@ -2664,7 +2685,7 @@ def _respond_cleanup(handler: BaseHTTPRequestHandler, run_id: str) -> None:
         workspace = run.pending_workspace or _restore_workspace_from_manifest(run)
         removed = []
         if workspace is not None:
-            from services.git_worktree_manager import cleanup_isolated_workspace
+            from core.services.git_worktree_manager import cleanup_isolated_workspace
             removed = cleanup_isolated_workspace(workspace, force=bool(body.get("force", False)))
         run.pending_workspace = None
         run.workspace_dir = None
@@ -2741,7 +2762,7 @@ def _start_run(req_dict: Dict[str, Any]) -> RunState:
 
 
 def _skill_manager():
-    from skill_system.manager import SkillManager
+    from core.skill_system.manager import SkillManager
 
     return SkillManager()
 
@@ -2962,8 +2983,8 @@ def _handle_run_vector_db_commit(handler: BaseHTTPRequestHandler, path: str) -> 
         return True
     try:
         from daemon.web_preferences import load_web_preferences
-        from rag.case_writer import commit_from_report_dir, write_commit_audit
-        from rag.vector_store_config import VectorStoreNotImplementedError
+        from core.rag.case_writer import commit_from_report_dir, write_commit_audit
+        from core.rag.vector_store_config import VectorStoreNotImplementedError
 
         prefs = load_web_preferences()
         result = commit_from_report_dir(
@@ -3021,6 +3042,21 @@ class Handler(BaseHTTPRequestHandler):
         if _handle_web_get(self, path):
             return
 
+        if path == "/tool-system/tool-schemas":
+            try:
+                from core.actions.catalog import export_tool_specs
+
+                engine = _resolve_tool_system_engine(query.get("engine"))
+                executor = _get_ts_agent_runtime(engine)
+                registry = getattr(executor, "registry", None)
+                specs = export_tool_specs(registry, allowed_risks=None) if registry is not None else []
+                _json_response(self, HTTPStatus.OK, {"tools": specs})
+            except ValueError as exc:
+                _json_response_for_value_error(self, exc)
+            except Exception as exc:
+                _json_response(self, HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+            return
+
         if path in ("/tool-system/tools", "/tool-system/workflows"):
             try:
                 engine = _resolve_tool_system_engine(query.get("engine"))
@@ -3043,7 +3079,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/workspaces":
             try:
-                from services.git_worktree_manager import scan_worktree_runs
+                from core.services.git_worktree_manager import scan_worktree_runs
                 active = {run.workspace_dir for run in RUNS.list().values() if run.workspace_dir}
                 items = [item for item in scan_worktree_runs() if item.get("path") not in active]
                 _json_response(self, HTTPStatus.OK, {"workspaces": items})

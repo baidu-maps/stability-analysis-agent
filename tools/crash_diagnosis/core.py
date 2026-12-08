@@ -234,7 +234,7 @@ def _run_deterministic_analyzer(
 ) -> List[Dict[str, Any]]:
     """调用 DeterministicAnalyzer，返回可 JSON 序列化的事实列表。"""
     try:
-        from rag.deterministic_analyzer import DeterministicAnalyzer
+        from core.rag.deterministic_analyzer import DeterministicAnalyzer
         conclusions = DeterministicAnalyzer().analyze(
             parse_result, resolved_stack, crash_log_content or ""
         )

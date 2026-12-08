@@ -4,15 +4,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.evidence_store import EvidenceContextManager, EvidenceItem, EvidenceStore
-from services.policy import PolicyEngine
-from services.run_store import load_snapshots, save_snapshot
-from tool_system.runtime import RunTrace
-from tool_system.agent_runtime import AgentRuntime
-from services.diff_review import review_changed_files
-from services.agent_schema import AgentDecision, RepairPlan, VerificationDecision
-from services.runtime_actions import ACTION_NAMES, VERIFICATION_ACTION_TOOLS
-from services.code_fixer import CodeFixer
+from core.context.evidence_store import EvidenceContextManager, EvidenceItem, EvidenceStore
+from core.actions.policy import PolicyEngine
+from core.memory.run_store import load_snapshots, save_snapshot
+from core.orchestration.runtime import RunTrace
+from core.orchestration.agent_runtime import AgentRuntime
+from core.evaluation.diff_review import review_changed_files
+from core.reasoning.agent_schema import AgentDecision, RepairPlan, VerificationDecision
+from core.actions.runtime_actions import ACTION_NAMES, VERIFICATION_ACTION_TOOLS
+from core.services.code_fixer import CodeFixer
 
 
 class HarnessServiceTests(unittest.TestCase):
@@ -195,7 +195,7 @@ class HarnessServiceTests(unittest.TestCase):
         self.assertEqual(payload["agent_event"]["event"], "tool.success")
 
     def test_evaluate_case_counts_trace_metrics(self):
-        from services.evaluation import evaluate_case
+        from core.evaluation.evaluation import evaluate_case
 
         result = {
             "metadata": {

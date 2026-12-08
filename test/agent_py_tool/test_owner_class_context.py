@@ -122,6 +122,59 @@ class TestOwnerClassContext(unittest.TestCase):
         self.assertEqual(node.get("member_fields"), ["m_a", "m_bMutex"])
         self.assertEqual(node.get("skeleton"), "")
 
+    def test_related_class_skeleton_from_shared_member_methods(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            header = root / "Render.h"
+            source = root / "Render.cpp"
+            header.write_text(
+                "class RenderBase {\n"
+                "public:\n"
+                "    std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }\n"
+                "    void setNode3D();\n"
+                "protected:\n"
+                "    std::shared_ptr<Node3D> m_spNode3D;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            source.write_text(
+                '#include "Render.h"\n'
+                "void RenderBase::setNode3D()\n"
+                "{\n"
+                "    m_spNode3D.reset();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            provider = CodeContentProvider()
+            provider.current_code_roots = [str(root)]
+            nodes = [
+                {
+                    "type": "function",
+                    "signature": "std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }",
+                    "file": str(header),
+                    "snippet": ["std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }"],
+                },
+                {
+                    "type": "function",
+                    "signature": "void RenderBase::setNode3D()",
+                    "file": str(source),
+                    "snippet": [
+                        "void RenderBase::setNode3D()",
+                        "{",
+                        "    m_spNode3D.reset();",
+                        "}",
+                    ],
+                },
+            ]
+            related = provider._build_related_class_skeleton_nodes(
+                nodes, [str(root)], owner_ctx=None
+            )
+            self.assertTrue(related, related)
+            names = {str(item.get("class_name")) for item in related}
+            self.assertIn("RenderBase", names)
+            blob = "\n".join(str(item.get("skeleton") or "") for item in related)
+            self.assertIn("m_spNode3D", blob)
+
 
 if __name__ == "__main__":
     unittest.main()

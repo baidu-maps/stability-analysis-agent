@@ -5,13 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from services.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
-from services.harness_judge import judge_run
-from services.memory_feedback import record_verified_feedback
-from services.observations import ObservationStore
-from services.decide_scorer import score_repair_decision
-from skill_system.parser import load_skill_bundle
-from tool_system.tool_gateway import ToolExecutionGateway
+from core.context.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
+from core.evaluation.harness_judge import judge_run
+from core.memory.memory_feedback import record_verified_feedback
+from core.memory.observations import ObservationStore
+from core.evaluation.decide_scorer import score_repair_decision
+from core.skill_system.parser import load_skill_bundle
+from core.actions.tool_gateway import ToolExecutionGateway
 
 
 class _ReadTool:
@@ -123,7 +123,7 @@ class HarnessAlignmentTests(unittest.TestCase):
     def test_memory_feedback_records_verified_pattern(self):
         analyzer = MagicMock()
         handle = MagicMock(analyzer=analyzer)
-        with patch("rag.vector_store_config.get_vector_store", return_value=handle):
+        with patch("core.rag.vector_store_config.get_vector_store", return_value=handle):
             feedback = record_verified_feedback({
                 "pattern_hits": [{"pattern_id": "pattern-1"}],
                 "verification": {"status": "passed", "output": "tests passed"},
@@ -132,10 +132,10 @@ class HarnessAlignmentTests(unittest.TestCase):
         analyzer.record_feedback.assert_called_once_with("pattern-1", "adopted", "tests passed")
 
     def test_record_run_memory_commits_case_on_passed_verification(self):
-        with patch("services.memory_feedback.record_verified_feedback", return_value={"recorded": True}):
-            with patch("rag.case_writer.commit_from_report_dir", return_value={"ok": True, "pattern_id": "p1"}):
-                with patch("rag.case_writer.write_commit_audit", return_value=Path("/tmp/audit.json")):
-                    from services.memory_feedback import record_run_memory
+        with patch("core.memory.memory_feedback.record_verified_feedback", return_value={"recorded": True}):
+            with patch("core.rag.case_writer.commit_from_report_dir", return_value={"ok": True, "pattern_id": "p1"}):
+                with patch("core.rag.case_writer.write_commit_audit", return_value=Path("/tmp/audit.json")):
+                    from core.memory.memory_feedback import record_run_memory
 
                     out = record_run_memory(
                         {
@@ -148,8 +148,8 @@ class HarnessAlignmentTests(unittest.TestCase):
         self.assertTrue(out["case_commit"].get("ok"))
 
     def test_skill_network_permission_denies_network_tool(self):
-        from tool_system.tool_gateway import ToolExecutionGateway
-        from skill_system.runtime import _policy_from_skill_capabilities
+        from core.actions.tool_gateway import ToolExecutionGateway
+        from core.skill_system.runtime import _policy_from_skill_capabilities
 
         policy = _policy_from_skill_capabilities({"permissions": {"network": False}})
 

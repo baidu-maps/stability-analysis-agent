@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from tool_system import (
+from core.orchestration import (
     BaseWorkflow,
     Priority,
     WorkflowContext,

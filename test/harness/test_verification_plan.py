@@ -1,7 +1,7 @@
 import unittest
 
-from services.verification_plan import build_verification_plan
-from services.verification_profile import VerificationProfile
+from core.evaluation.verification_plan import build_verification_plan
+from core.evaluation.verification_profile import VerificationProfile
 
 
 class VerificationPlanTests(unittest.TestCase):

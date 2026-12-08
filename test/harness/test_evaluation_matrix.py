@@ -5,12 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.diff_review import review_changed_files
-from services.evaluation import evaluate_case, evaluate_report_dir
-from services.policy import PolicyEngine
-from services.run_snapshot import HarnessRunSnapshot
-from services.verification import VerificationRequest, create_verification_provider
-from tool_system.runtime import RunTrace
+from core.evaluation.diff_review import review_changed_files
+from core.evaluation.evaluation import evaluate_case, evaluate_report_dir
+from core.actions.policy import PolicyEngine
+from core.memory.run_snapshot import HarnessRunSnapshot
+from core.evaluation.verification import VerificationRequest, create_verification_provider
+from core.orchestration.runtime import RunTrace
 
 
 class EvaluationMatrixTests(unittest.TestCase):
@@ -107,7 +107,7 @@ class EvaluationMatrixTests(unittest.TestCase):
         self.assertEqual(restored.pending_tool_approval["tool"], "fix_code_applier")
 
     def test_evaluate_nested_diagnosis_fields(self):
-        from services.evaluation import evaluate_case
+        from core.evaluation.evaluation import evaluate_case
 
         result = {
             "crash_diagnosis": {
@@ -133,7 +133,7 @@ class EvaluationMatrixTests(unittest.TestCase):
         self.assertEqual(evaluation.diagnosis["evidence_layers_available"], 1)
 
     def test_decide_scorer_reject_on_failed_verification(self):
-        from services.decide_scorer import score_repair_decision
+        from core.evaluation.decide_scorer import score_repair_decision
 
         score = score_repair_decision(
             applied_ai_fixes={"success": True, "applied": [{"status": "applied"}]},
@@ -154,7 +154,7 @@ class EvaluationMatrixTests(unittest.TestCase):
             "context_session": {"termination_reason": "model_final"},
             "judge": {"verdict": "accept", "confidence": "high"},
         }
-        from services.decide_scorer import score_repair_decision
+        from core.evaluation.decide_scorer import score_repair_decision
 
         decide = score_repair_decision(
             applied_ai_fixes=result["applied_ai_fixes"],

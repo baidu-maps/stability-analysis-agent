@@ -70,7 +70,7 @@ __all__ = [
 
 def register_all_tools(registry=None):
     """注册所有内置工具到注册表（延迟导入避免循环依赖）。"""
-    from tool_system import get_registry, Priority
+    from core.orchestration import get_registry, Priority
 
     if registry is None:
         registry = get_registry()

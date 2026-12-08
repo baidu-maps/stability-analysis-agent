@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 from test.ai_regression.runner import AIRegressionRunner, PROJECT_ROOT, load_case
-from services.code_fixer import CodeFixer
+from core.services.code_fixer import CodeFixer
 
 
 CASE_PATH = PROJECT_ROOT / "test" / "ai_regression" / "cases" / "demo_basic_nullptr.json"

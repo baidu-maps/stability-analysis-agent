@@ -18,7 +18,7 @@ logging.getLogger('tools.core.tool_system').setLevel(logging.WARNING)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from stability_analyzer_agent.tool_system import (
+from core.orchestration import (
     ToolAndWorkflowRegistry,
     SystemConfig, ToolConfig, WorkflowConfig,
     ConfigDrivenExecutor,

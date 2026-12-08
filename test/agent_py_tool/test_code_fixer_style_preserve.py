@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.code_fixer import (
+from core.services.code_fixer import (
     CodeFixer,
     _adapt_replacement_indent,
     _align_leading_newline,

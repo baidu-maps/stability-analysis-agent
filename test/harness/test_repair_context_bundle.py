@@ -1,6 +1,6 @@
 import unittest
 
-from services.repair_context_bundle import build_repair_context_bundle
+from core.context.repair_context_bundle import build_repair_context_bundle
 
 
 class RepairContextBundleTests(unittest.TestCase):

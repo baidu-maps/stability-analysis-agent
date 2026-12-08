@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from services.crash_replay_cache import (
+from core.memory.crash_replay_cache import (
     _load_replay_context_session,
     attach_review,
     find_reusable_review,
@@ -32,6 +32,7 @@ def _request(
     git_commit: str = "404f0a9",
     scope: str = "full",
     rounds: int = 3,
+    **source_policy,
 ) -> dict:
     """构造一份最小运行记录。"""
     return {
@@ -46,6 +47,7 @@ def _request(
             "max_context_requests_per_round": 8,
             "domain_knowledge": True,
             "knowledge_pack_id": "",
+            **source_policy,
         },
         "runtime": {
             "core_version": core,
@@ -90,6 +92,111 @@ class CrashReplayCacheTests(unittest.TestCase):
     def tearDown(self) -> None:
         os.environ.pop("STABILITY_AGENT_CRASH_REPLAY_INDEX", None)
         self._tmpdir.cleanup()
+
+    def test_fast_profile_isolated_on_exact_and_relaxed_lookups(self) -> None:
+        fast = _request(intel_profile="fast")
+        for saved, wanted in (("fast", "balanced"), ("precise", "fast"), (None, "fast")):
+            with self.subTest(saved=saved, wanted=wanted):
+                source = Path(self._tmpdir.name) / "source"
+                _write_report(source)
+                remember_crash_replay(source, _request(intel_profile=saved))
+                for scope, rounds in (("full", 3), ("full", 4), ("gen_prompt_only", 1)):
+                    self.assertIsNone(lookup_crash_replay(_request(
+                        intel_profile=wanted, scope=scope, rounds=rounds,
+                    )))
+                self.index.unlink()
+        fast_root = Path(self._tmpdir.name) / "fast-prompt"
+        _write_report(fast_root)
+        remember_crash_replay(fast_root, _request(intel_profile="fast", scope="gen_prompt_only"))
+        self.assertIsNone(lookup_crash_replay(_request()))
+        self.assertEqual(lookup_crash_replay(fast)["level"], "evidence")
+
+    def test_fast_reuses_only_equivalent_effective_source_budgets(self) -> None:
+        source = Path(self._tmpdir.name) / "fast"
+        _write_report(source)
+        remember_crash_replay(source, _request(intel_profile="fast"))
+        equivalent = _request(intel_profile="fast", model="other", use_ctags_index=True,
+                              max_direct_callers=50, code_context_timeout_sec=3600)
+        self.assertEqual(lookup_crash_replay(equivalent)["level"], "conclusion")
+        for key, limit in (
+            ("code_context_timeout_sec", 5), ("find_source_timeout_sec", 2),
+            ("max_sibling_member_functions", 0), ("max_direct_callers", 1),
+            ("max_shared_var_related_functions", 2), ("max_static_call_chain_depth", 1),
+            ("max_symbol_only_rescues", 0), ("max_nearby_module_scan_files", 32),
+            ("max_crash_caller_search_files", 32), ("min_key_read_related_functions", 1),
+            ("max_stack_frames_symbol_enrich", 3), ("max_stack_frames_in_prompt", 2),
+        ):
+            with self.subTest(key=key):
+                self.assertIsNone(lookup_crash_replay(_request(intel_profile="fast", **{key: limit})))
+
+    def test_incomplete_fast_sidecar_does_not_shadow_valid_nonfast_result(self) -> None:
+        older = Path(self._tmpdir.name) / "balanced"
+        newer = Path(self._tmpdir.name) / "fast"
+        _write_report(older)
+        _write_report(newer)
+        remember_crash_replay(older, _request())
+        path = remember_crash_replay(newer, _request(intel_profile="fast"))
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["evidence"].pop("fast_source_policy")
+        path.write_text(json.dumps(record), encoding="utf-8")
+        hit = lookup_crash_replay(_request(scope="gen_prompt_only", rounds=1))
+        self.assertEqual(Path(hit["source_report"]), older.resolve())
+        self.assertIsNone(lookup_crash_replay(_request(intel_profile="fast")))
+
+    def _legacy_report(self, source: Path) -> dict:
+        """v1 的所有档位都按这份默认材料写入相同哈希。"""
+        _write_report(source)
+        path = remember_crash_replay(source, _request())
+        cache = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(cache["evidence_key"], "0b30c67e606ac6041de94a6cf58bf516a7e6d03e62afffb40020d94783ffa0f5")
+        cache["schema_version"] = 1
+        path.write_text(json.dumps(cache), encoding="utf-8")
+        row = json.loads(self.index.read_text(encoding="utf-8"))
+        row.pop("schema_version")
+        self.index.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        return cache
+
+    def test_legacy_rows_require_verifiable_nonfast_origin(self) -> None:
+        source = Path(self._tmpdir.name) / "old"
+        self._legacy_report(source)
+        original = source / "00_run_request.json"
+        for hash_only in (False, True):
+            with self.subTest(hash_only=hash_only):
+                if hash_only:
+                    (source / "12_crash_replay_cache.json").unlink()
+                for request in (_request(), _request(intel_profile="balanced")):
+                    original.write_text(json.dumps(request), encoding="utf-8")
+                    self.assertEqual(lookup_crash_replay(_request(model="other"))["level"], "conclusion")
+                    self.assertIsNone(lookup_crash_replay(_request(intel_profile="fast")))
+                    relaxed = lookup_crash_replay(_request(scope="gen_prompt_only"))
+                    if hash_only:
+                        self.assertIsNone(relaxed)
+                    else:
+                        self.assertEqual(relaxed["level"], "evidence")
+                for unsafe in (_request(intel_profile="fast"), _request(enterprise="stale"),
+                               dict(_request(), crash_replay={"source_report": "older"}), {}):
+                    original.write_text(json.dumps(unsafe), encoding="utf-8")
+                    self.assertIsNone(lookup_crash_replay(_request()))
+                    self.assertIsNone(lookup_crash_replay(_request(scope="gen_prompt_only")))
+                    self.assertIsNone(lookup_crash_replay(_request(intel_profile="fast")))
+                original.unlink()
+                self.assertIsNone(lookup_crash_replay(_request()))
+
+    def test_legacy_inherited_evidence_and_reviews_are_not_relabelled(self) -> None:
+        source = Path(self._tmpdir.name) / "old"
+        cache = self._legacy_report(source)
+        original = source / "00_run_request.json"
+        original.write_text(json.dumps(_request()), encoding="utf-8")
+        attach_review(source, dict(review_url="https://example/1", creator="a", branch="b", repo="r"))
+        args = dict(creator="a", code_roots=[], repos=["r"], branches=["b"])
+        text = (source / "09_ai_fix.patch").read_text(encoding="utf-8")
+        self.assertIsNotNone(peek_reusable_review(cache["evidence_key"], text, **args))
+        original.write_text(json.dumps(_request(intel_profile="fast")), encoding="utf-8")
+        self.assertIsNone(peek_reusable_review(cache["evidence_key"], text, **args))
+        original.write_text(json.dumps(_request()), encoding="utf-8")
+        cache["reused_from"] = "/no-longer-available"
+        (source / "12_crash_replay_cache.json").write_text(json.dumps(cache), encoding="utf-8")
+        self.assertIsNone(lookup_crash_replay(_request()))
 
     def test_same_model_reuses_conclusion_and_patch(self) -> None:
         """大模型配置一致时复用结论，并带上上次补丁。"""
@@ -419,7 +526,7 @@ class CrashReplayCacheTests(unittest.TestCase):
         hit["patch_text"] = "different patch\n"
         from unittest.mock import patch as mock_patch
         with mock_patch(
-            "services.git_worktree_manager.discard_deferred_checkout",
+            "core.services.git_worktree_manager.discard_deferred_checkout",
         ) as discard:
             self.assertFalse(settle_deferred_checkout(hit, ["/data/engine-dev"]))
         discard.assert_called_once()
@@ -519,13 +626,13 @@ class CrashReplayCacheTests(unittest.TestCase):
         os.environ["BD_SA_KEEP_APPLIED_PATCH"] = "1"
         try:
             with patch(
-                "services.git_worktree_manager._apply_in_place_requested",
+                "core.services.git_worktree_manager._apply_in_place_requested",
                 return_value=True,
             ), patch(
-                "services.git_worktree_manager.adopt_prepared_checkout",
+                "core.services.git_worktree_manager.adopt_prepared_checkout",
                 return_value=object(),
             ), patch(
-                "services.git_worktree_manager.write_workspace_artifacts",
+                "core.services.git_worktree_manager.write_workspace_artifacts",
             ):
                 result = replay_cached_fix(
                     run_id="run-1",

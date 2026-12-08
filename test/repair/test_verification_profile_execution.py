@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from services.repair_actions import RepairActionDeps, _verification_tool_action_handler
+from core.actions.repair_actions import RepairActionDeps, _verification_tool_action_handler
 
 
 class VerificationProfileExecutionTests(unittest.TestCase):

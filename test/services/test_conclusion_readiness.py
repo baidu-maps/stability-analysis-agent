@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.conclusion_readiness import (
+from core.reasoning.conclusion_readiness import (
     detect_version_gated_apis,
     evaluate_conclusion_readiness,
     pipeline_skip_metadata_conclusion,

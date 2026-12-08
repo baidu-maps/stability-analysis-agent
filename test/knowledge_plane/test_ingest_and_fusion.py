@@ -3,10 +3,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from knowledge_plane.ingest import ingest_pack_dirs
-from rag.memory_retriever import collect_memory_context
-from rag.retrieval_fusion import format_pack_knowledge_context, fuse_retrieval_hits
-from rag.vector_database_integration import AIStabilityAnalyzerWithVectorDB
+from core.knowledge_plane.ingest import ingest_pack_dirs
+from core.rag.memory_retriever import collect_memory_context
+from core.rag.retrieval_fusion import format_pack_knowledge_context, fuse_retrieval_hits
+from core.rag.vector_database_integration import AIStabilityAnalyzerWithVectorDB
 
 
 class KnowledgeIngestAndFusionTest(unittest.TestCase):

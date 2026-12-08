@@ -1,7 +1,7 @@
 import unittest
 
-from services.runtime_actions import RuntimeAction, RuntimeActionExecutor
-from tool_system.runtime import RuntimeState, RunTrace
+from core.actions.runtime_actions import RuntimeAction, RuntimeActionExecutor
+from core.orchestration.runtime import RuntimeState, RunTrace
 
 
 class RuntimeActionLifecycleTests(unittest.TestCase):

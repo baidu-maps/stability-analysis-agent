@@ -11,7 +11,7 @@ if str(ROOT) not in sys.path:
 
 from tools.js_crash.core import diagnose_js_crash, extract_js_error, first_application_frame, looks_like_js_crash, match_js_fault_mode
 from tools.js_crash.tool import JsCrashDiagnosisTool
-from tool_system.registry import ToolAndWorkflowRegistry
+from core.orchestration.registry import ToolAndWorkflowRegistry
 from tools import register_all_tools
 
 

@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from services.code_locator import CodeLocatorService, LocatorConfig
-from services.code_index_service import CodeIndexService, get_code_index_for_roots
-from services.ctags_function_index import CtagsFunctionIndex
+from core.services.code_locator import CodeLocatorService, LocatorConfig
+from core.services.code_index_service import CodeIndexService, get_code_index_for_roots
+from core.services.ctags_function_index import CtagsFunctionIndex
 
 
 class TestCodeIndexService(unittest.TestCase):
@@ -39,19 +39,18 @@ class TestCodeIndexService(unittest.TestCase):
 
 class TestCtagsFunctionIndex(unittest.TestCase):
     def test_parse_tags_and_lookup(self):
-        sample = "\n".join(
-            [
-                "!_TAG_FILE_FORMAT\t2\t/extended format/",
-                "ReleaseAllLayers\t/tmp/DemoMapControl.cpp\t/^void DemoMapControl::ReleaseAllLayers()/;\"\tf\tline:774",
-                "main\t/tmp/main.cpp\t/^int main()/;\"\tf\tline:10",
-            ]
-        )
-        index = CtagsFunctionIndex([])
-        index._parse_tags_stream(sample.splitlines())
-        index._ready = True
-        hit = index.lookup("ReleaseAllLayers", ["/tmp"])
-        self.assertIsNotNone(hit)
-        self.assertEqual(hit[1], 774)
+        # A location must belong to a live source file, not a fabricated /tmp path.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "DemoMapControl.cpp")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("\n" * 773 + "void DemoMapControl::ReleaseAllLayers() {}\n")
+            sample = f"ReleaseAllLayers\t{path}\t/^void DemoMapControl::ReleaseAllLayers()/;\"\tf\tline:774"
+            index = CtagsFunctionIndex([])
+            index._parse_tags_stream(sample.splitlines())
+            index._ready = True
+            hit = index.lookup("ReleaseAllLayers", [tmp])
+            self.assertEqual(hit, (path, 774))
+            self.assertIsNone(index.lookup("ReleaseAllLayers", [os.path.join(tmp, "other")]))
 
     def test_parse_bsd_ctags_format(self):
         with tempfile.NamedTemporaryFile("w", suffix=".cpp", delete=False) as tmp:
@@ -89,10 +88,44 @@ class TestCtagsFunctionIndex(unittest.TestCase):
         index.code_roots = ["/tmp/a", "/tmp/b"]
         self.assertIsNone(index._build_path_rebase({"roots": ["/old/a", "/old/b"]}))
 
+    def test_qualified_suffix_uses_indexed_simple_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "Demo.cpp")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("void NS::Foo::bar() {}\n")
+            index = CtagsFunctionIndex([])
+            index._parse_tags_stream([f"NS::Foo::bar\t{path}\tline:1"])
+            index._ready = True
+            hit = index.lookup("Foo::bar", [tmp])
+            self.assertEqual(hit[0], os.path.abspath(path))
+            self.assertEqual(hit[1], 1)
+
+    def test_source_walk_stops_once_the_file_cap_is_full(self):
+        from core.services.repo_scan_limits import iter_source_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for index in range(6):
+                with open(os.path.join(tmp, f"file_{index}.cpp"), "w", encoding="utf-8") as handle:
+                    handle.write("void run() {}\n")
+            target = os.path.join(tmp, "target.cpp")
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write("void crash_target() {}\n")
+            found = iter_source_files([tmp], exclude_dirs=set(), extensions={".cpp"}, max_files=2)
+            self.assertEqual(len(found), 2)
+            preferred = iter_source_files(
+                [tmp],
+                exclude_dirs=set(),
+                extensions={".cpp"},
+                prefer_terms=["target.cpp"],
+                max_files=2,
+            )
+            self.assertLessEqual(len(preferred), 2)
+            self.assertTrue(any(path.endswith("target.cpp") for path in preferred))
+
 
 class TestFixRecipe(unittest.TestCase):
     def test_exclusive_recipe_locates_file_under_root(self):
-        from knowledge_plane.fix_recipe import collect_recipe_edits
+        from core.knowledge_plane.fix_recipe import collect_recipe_edits
 
         with tempfile.TemporaryDirectory() as tmp:
             root = os.path.join(tmp, "repo")
@@ -119,7 +152,7 @@ class TestFixRecipe(unittest.TestCase):
             self.assertTrue(edits[0]["exclusive"])
 
     def test_variants_pick_fully_located_group_only(self):
-        from knowledge_plane.fix_recipe import collect_recipe_edits
+        from core.knowledge_plane.fix_recipe import collect_recipe_edits
 
         with tempfile.TemporaryDirectory() as tmp:
             root = os.path.join(tmp, "repo")
@@ -152,7 +185,7 @@ class TestCodeLocatorService(unittest.TestCase):
     def test_rg_empty_function_definition_does_not_walk_repo(self):
         locator = CodeLocatorService(LocatorConfig())
         locator.ctx.rg_grep_lines = lambda *args, **kwargs: []
-        with patch("services.code_locator.os.walk", side_effect=AssertionError("unexpected walk")):
+        with patch("core.services.code_locator.os.walk", side_effect=AssertionError("unexpected walk")):
             self.assertIsNone(locator.find_function_definition("missingFunction", ["/tmp/nonexistent"]))
 
 

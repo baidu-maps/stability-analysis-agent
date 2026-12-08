@@ -3924,8 +3924,8 @@ if __name__ == "__main__":
 import logging as _logging
 from typing import Any as _Any, Dict as _Dict, Optional as _Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
-from tool_system.registry import Priority
+from core.actions.tool import BaseTool, ToolDefinition
+from core.orchestration.registry import Priority
 
 _tool_logger = _logging.getLogger(__name__)
 

@@ -3,12 +3,12 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock, patch
 
-from services.context_observation_resolver import (
+from core.context.context_observation_resolver import (
     TraceSnippetResolver,
     VerificationLogResolver,
     supported_context_request_types_doc,
 )
-from services.observations import ObservationStore
+from core.memory.observations import ObservationStore
 
 
 class ContextObservationResolverTests(unittest.TestCase):
@@ -44,14 +44,14 @@ class ContextObservationResolverTests(unittest.TestCase):
         joined = "\n".join(out.get("snippet") or [])
         self.assertIn("tool.failed", joined)
 
-    @patch("rag.memory_retriever.collect_memory_context")
+    @patch("core.rag.memory_retriever.collect_memory_context")
     def test_memory_pattern_resolver(self, mock_collect):
         mock_collect.return_value = {
             "skipped": False,
             "memory_context": "规则命中: NullPtr pattern",
             "pattern_hits": [{"pattern_id": "p1"}],
         }
-        from services.context_observation_resolver import MemoryPatternResolver
+        from core.context.context_observation_resolver import MemoryPatternResolver
 
         out = MemoryPatternResolver(
             prepare={"parse_result": {"x": 1}, "resolved_stack": {"threads": []}},
@@ -64,7 +64,7 @@ class ContextObservationResolverTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from services.context_observation_resolver import MemoryPatternResolver
+        from core.context.context_observation_resolver import MemoryPatternResolver
 
         with tempfile.TemporaryDirectory() as tmp:
             pack = Path(tmp) / "demo"

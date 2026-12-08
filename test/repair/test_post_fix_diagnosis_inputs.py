@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from services.repair_actions import RepairActionDeps, _post_fix_diagnosis_handler
+from core.actions.repair_actions import RepairActionDeps, _post_fix_diagnosis_handler
 
 
 class PostFixDiagnosisInputTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class PostFixDiagnosisInputTests(unittest.TestCase):
                 },
             )
             with patch(
-                "services.repair_actions.run_post_fix_diagnosis",
+                "core.actions.repair_actions.run_post_fix_diagnosis",
                 return_value={"status": "passed"},
             ) as diagnose:
                 result = _post_fix_diagnosis_handler(deps, {})

@@ -7,7 +7,7 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from services.code_fixer import (
+from core.services.code_fixer import (
     CodeFixer,
     _complete_missing_repair_code,
     edit_allowed_by_prompt_complete_body,
@@ -172,9 +172,75 @@ class TestApplyAiFixesFallback(unittest.TestCase):
         """
         self.assertTrue(_contains_placeholder_code(replacement))
 
+    def test_cxx_ellipsis_is_not_a_truncation_placeholder(self):
+        """C++ catch-all、可变参数和参数包不是截断占位。"""
+        from core.services.code_fixer import _contains_placeholder_code, _is_complete_function_block
+
+        catch_all = (
+            "void ThreadPool::expand_pool(size_t new_size) {\n"
+            "    try {\n"
+            "        start();\n"
+            "    } catch (...) {\n"
+            "        rollback();\n"
+            "    }\n"
+            "}\n"
+        )
+        variadic = "void log_line(const char* fmt, ...) {\n    vprintf(fmt);\n}\n"
+        pack = "template<typename... Args>\nvoid call(Args... args) {\n    run(args...);\n}\n"
+        self.assertFalse(_contains_placeholder_code(catch_all))
+        self.assertTrue(_is_complete_function_block(catch_all))
+        self.assertFalse(_contains_placeholder_code(variadic))
+        self.assertFalse(_contains_placeholder_code(pack))
+        truncated = "void Foo::bar() {\n    DoWork(...);\n}\n"
+        self.assertTrue(_contains_placeholder_code(truncated))
+
+    def test_extractor_keeps_catch_all_and_reports_real_placeholder(self):
+        """fix_edits 里的 catch (...) 保留，foo(...) 记入缺失项。"""
+        analysis_text = """
+```json
+{"fix_edits": [
+  {
+    "file": "thread_pool.cpp",
+    "function_signature": "void Pool::expand_pool(size_t n)",
+    "replacement_code": "void Pool::expand_pool(size_t n) {\\n    try { start(); } catch (...) { stop(); }\\n}"
+  },
+  {
+    "file": "thread_pool.cpp",
+    "function_signature": "void Pool::skip()",
+    "replacement_code": "void Pool::skip() {\\n    DoWork(...);\\n}"
+  }
+]}
+```
+"""
+        code_context = {
+            "graph": {
+                "nodes": [
+                    {
+                        "type": "function",
+                        "file": "/tmp/thread_pool.cpp",
+                        "signature": "void Pool::other()",
+                        "snippet": ["void Pool::other() {", "}"],
+                    }
+                ]
+            }
+        }
+        out = FixCodeExtractorTool().execute(
+            {"analysis_text": analysis_text, "code_context": code_context}
+        )
+        self.assertTrue(out.get("success"), out)
+        edits = out.get("fix_plan", {}).get("edits", [])
+        signatures = [item.get("function_signature") for item in edits]
+        self.assertIn("void Pool::expand_pool(size_t n)", signatures)
+        self.assertNotIn("void Pool::skip()", signatures)
+        missing = out.get("missing_required") or []
+        self.assertTrue(
+            any(item.get("function_signature") == "void Pool::skip()" for item in missing),
+            missing,
+        )
+
     def test_placeholder_ellipsis_comment_alone_is_rejected(self):
         """`// ... 处理...` 截断注释须判为占位，避免半截函数落盘。"""
-        from services.code_fixer import _contains_placeholder_code
+        from core.services.code_fixer import _contains_placeholder_code
 
         replacement = (
             "void DemoRoute::Build()\n"
@@ -188,7 +254,7 @@ class TestApplyAiFixesFallback(unittest.TestCase):
 
     def test_destructive_body_shrink_rejects_truncated_long_function(self):
         """长函数被大幅缩水的 replacement 必须拒绝。"""
-        from services.code_fixer import _check_destructive_body_shrink
+        from core.services.code_fixer import _check_destructive_body_shrink
 
         old_lines = ["void DemoRoute::Build()", "{"]
         for i in range(80):

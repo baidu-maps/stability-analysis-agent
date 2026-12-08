@@ -6,13 +6,13 @@ from __future__ import annotations
 
 import unittest
 
-from services.agent_context_loop import (
+from core.reasoning.agent_context_loop import (
     CallableContextLoopHooks,
     ContextLoopConfig,
     run_agent_context_loop,
 )
-from services.context_engine import ContextEngine, ContextEngineConfig
-from services.toctou_write_completeness import (
+from core.context.context_engine import ContextEngine, ContextEngineConfig
+from core.evaluation.toctou_write_completeness import (
     analysis_claims_shared_state_race,
     list_complete_write_path_keepalive_signatures,
     list_write_path_keepalive_signatures,
@@ -227,7 +227,7 @@ class ToctouWriteCompletenessTests(unittest.TestCase):
         def around_resolve(round_index):
             yield
 
-        from services.context_engine import ContextResolverRegistry
+        from core.context.context_engine import ContextResolverRegistry
 
         engine = ContextEngine(ContextEngineConfig(max_chars=50000), ContextResolverRegistry([]))
         hooks = CallableContextLoopHooks(
@@ -247,13 +247,15 @@ class ToctouWriteCompletenessTests(unittest.TestCase):
         self.assertEqual(len(result.rounds), 2)
 
     def test_should_revise_helper(self) -> None:
-        """综合判定：有保活写体 + 竞态结论 + 缺写侧补丁。"""
+        """只有候选签名不能强制改码；同一成员的写体才能触发。"""
         prompt = (
             "### 写路径函数源码（压缩保活，可纳入需要修改的函数）\n"
             "#### 写路径函数源码: void Foo::Writer()\n"
             "# 崩溃分析任务\n"
         )
-        analysis = "根因是竞态。\n## 6. 修复建议\n```cpp\nvoid Foo::Reader(){ return; }\n```\n"
+        analysis = "根因是竞态。\n## 6. 修复建议\n```cpp\nvoid Foo::Reader(){ auto snapshot = m_node; }\n```\n"
+        self.assertEqual(should_revise_for_incomplete_write_fixes(prompt=prompt, analysis=analysis), [])
+        prompt = prompt.replace("# 崩溃分析任务", "void Foo::Writer() { m_node.reset(); }\n# 崩溃分析任务")
         missing = should_revise_for_incomplete_write_fixes(prompt=prompt, analysis=analysis)
         self.assertTrue(missing)
         self.assertIn("Writer", missing[0])

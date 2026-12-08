@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
-from services.repo_search import RepoSearchService, normalize_code_roots
+from core.actions.tool import BaseTool, ToolDefinition
+from core.context.repo_search import RepoSearchService, normalize_code_roots
 
 
 class RepoSearchTool(BaseTool):

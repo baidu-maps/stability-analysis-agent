@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 from tools.api_fault.core import diagnose_api_fault, normalize_api_error
 from tools.api_fault.tool import ApiFaultDiagnosisTool
-from tool_system.registry import ToolAndWorkflowRegistry
+from core.orchestration.registry import ToolAndWorkflowRegistry
 from tools import register_all_tools
 
 

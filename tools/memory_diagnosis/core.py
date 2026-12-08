@@ -241,7 +241,7 @@ def _match_leak_fault_modes(
     indicators: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
     try:
-        from skill_system.skill_templates.memory_leak_analysis import LEAK_FAULT_MODES
+        from core.skill_system.skill_templates.memory_leak_analysis import LEAK_FAULT_MODES
     except Exception:
         LEAK_FAULT_MODES = {}
 

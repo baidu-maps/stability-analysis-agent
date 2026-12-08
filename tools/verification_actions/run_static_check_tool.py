@@ -7,9 +7,9 @@ from __future__ import annotations
 import shlex
 from typing import Any, Dict, Optional
 
-from tool_system.tool import BaseTool, ToolDefinition
-from services.verification import CommandVerificationProvider, VerificationRequest
-from tool_system.tool_gateway import RuntimeAuthorization
+from core.actions.tool import BaseTool, ToolDefinition
+from core.evaluation.verification import CommandVerificationProvider, VerificationRequest
+from core.actions.tool_gateway import RuntimeAuthorization
 
 
 class RunStaticCheckTool(BaseTool):

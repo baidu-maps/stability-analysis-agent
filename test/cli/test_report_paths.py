@@ -78,7 +78,7 @@ class TestCliReports(unittest.TestCase):
 class TestExtensions(unittest.TestCase):
     def test_example_templates_register_when_imported(self):
         # reset registry
-        from tool_system import get_registry
+        from core.orchestration import get_registry
 
         reg = get_registry()
         reg.clear()
@@ -100,7 +100,7 @@ class TestExtensions(unittest.TestCase):
 
     def test_register_all_discovers_user_dir(self):
         # set up an isolated user extensions dir with a custom tool
-        from tool_system import get_registry
+        from core.orchestration import get_registry
 
         reg = get_registry()
         before_tools = set(reg._tools.keys())

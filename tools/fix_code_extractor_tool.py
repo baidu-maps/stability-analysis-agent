@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-from tool_system.tool import BaseTool, ToolDefinition
-from services.code_fixer import (
+from core.actions.tool import BaseTool, ToolDefinition
+from core.services.code_fixer import (
     CodeFixer,
     extract_candidate_nodes,
     extract_analysis_file_hint_edits,
@@ -94,12 +95,31 @@ class FixCodeExtractorTool(BaseTool):
         return out
 
     @staticmethod
-    def _scan_structured_fix_edits(analysis_text: str) -> List[Dict[str, str]]:
+    def _resolve_structured_edit_file(file_name: str, code_roots: List[str]) -> str:
+        """把 fix_edits 里的相对路径解析到唯一的 code root 文件。"""
+        text = str(file_name or "").strip()
+        if not text or Path(text).is_absolute():
+            return text
+        matches = [
+            (Path(root) / text)
+            for root in code_roots
+            if str(root or "").strip() and (Path(root) / text).is_file()
+        ]
+        if len(matches) == 1:
+            return str(matches[0].resolve())
+        return text
+
+    @staticmethod
+    def _scan_structured_fix_edits(
+        analysis_text: str,
+    ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]]]:
         """扫描 ```json 围栏里的权威 fix_edits（机器可读修复通道）。
 
-        丢弃缺 file/replacement_code 或 replacement_code 含占位的条目。
+        缺 file/replacement_code 的条目丢弃。含截断占位的条目不进入 edits，
+        但带回调用方，记入 missing_required。
         """
-        out: List[Dict[str, str]] = []
+        kept: List[Dict[str, str]] = []
+        dropped: List[Dict[str, str]] = []
         markers = ("省略", "其他逻辑保持不变", "// ...", "/* ...")
         for match in re.finditer(r"```json\s*(.*?)```", analysis_text, re.DOTALL | re.IGNORECASE):
             block = match.group(1).strip()
@@ -123,8 +143,16 @@ class FixCodeExtractorTool(BaseTool):
                 if not file_name or not replacement:
                     continue
                 if any(m in replacement for m in markers) or _contains_placeholder_code(replacement):
+                    if signature:
+                        dropped.append(
+                            {
+                                "file": file_name,
+                                "function_signature": signature,
+                                "reason": "replacement 含省略占位，已拒绝提取",
+                            }
+                        )
                     continue
-                out.append(
+                kept.append(
                     {
                         "file": file_name,
                         "function_signature": signature,
@@ -132,7 +160,33 @@ class FixCodeExtractorTool(BaseTool):
                         "reason": "structured_fix_edits",
                     }
                 )
-        return out
+        return kept, dropped
+
+    @staticmethod
+    def _merge_dropped_required(
+        missing: List[Dict[str, str]],
+        dropped: List[Dict[str, str]],
+        edits: List[Any],
+    ) -> List[Dict[str, str]]:
+        """把被占位规则丢掉、且没有成功提取的 fix_edits 记入缺失项。"""
+        merged = [item for item in missing if isinstance(item, dict)]
+        extracted_names = {
+            _extract_simple_function_name(str(edit.get("function_signature") or ""))
+            for edit in edits
+            if isinstance(edit, dict)
+        }
+        for item in dropped:
+            name = _extract_simple_function_name(str(item.get("function_signature") or ""))
+            if name and name in extracted_names:
+                continue
+            same = any(
+                str(existing.get("file") or "") == str(item.get("file") or "")
+                and str(existing.get("function_signature") or "") == str(item.get("function_signature") or "")
+                for existing in merged
+            )
+            if not same:
+                merged.append(item)
+        return merged
 
     def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         analysis_text = str(input_data.get("analysis_text") or "").strip()
@@ -162,7 +216,9 @@ class FixCodeExtractorTool(BaseTool):
         ]
         fixer = CodeFixer(llm_adapter=None)
         # 机器可读通道优先：先解析 ```json {"fix_edits": [...]} ```，作为权威修复来源。
-        structured_edits = self._scan_structured_fix_edits(analysis_text)
+        structured_edits, dropped_structured = self._scan_structured_fix_edits(analysis_text)
+        for edit in structured_edits:
+            edit["file"] = self._resolve_structured_edit_file(str(edit.get("file") or ""), code_roots)
         # 带文件提示的代码围栏：头文件内联默认虚函数不在 04b 候选里时，靠它精确定位。
         hinted_edits = extract_analysis_file_hint_edits(
             analysis_text,
@@ -265,8 +321,8 @@ class FixCodeExtractorTool(BaseTool):
         # 不依赖大模型自行推理；候选文件里无法精确定位 old_text 时自动跳过。
         exclusive_recipe_edits: List[Dict[str, Any]] = []
         try:
-            from knowledge_plane.fix_recipe import collect_recipe_edits as _collect_recipe
-            from services.code_fixer import _collect_code_context_source_files as _cc_files
+            from core.knowledge_plane.fix_recipe import collect_recipe_edits as _collect_recipe
+            from core.services.code_fixer import _collect_code_context_source_files as _cc_files
             recipe_files = [str(p) for p in _cc_files(code_context)]
             recipe_edits = _collect_recipe(
                 trigger_text="\n".join([analysis_text, "\n".join(recipe_files)]),
@@ -287,6 +343,41 @@ class FixCodeExtractorTool(BaseTool):
             }
             extra_edits = list(exclusive_recipe_edits)
             fix_source = "knowledge_recipe"
+            dropped_structured = []
+
+        # 标准 std::mutex 成员（含 mutable）+ #include <mutex>：
+        # 旧的同类型前置校验会漏掉「头文件里尚无 mutex」的新增场景。
+        if fix_source != "knowledge_recipe":
+            try:
+                from core.services.cpp_sync_declaration import (
+                    UnboundSyncDeclaration,
+                    plan_standard_mutex_edits,
+                )
+
+                primary = (
+                    list(fix_plan.get("edits") or [])
+                    if isinstance(fix_plan, dict)
+                    else []
+                )
+                sync_edits = plan_standard_mutex_edits(
+                    analysis_text,
+                    [e for e in primary + list(extra_edits) if isinstance(e, dict)],
+                    code_context,
+                    [str(r) for r in (input_data.get("code_roots") or []) if r],
+                )
+                extra_edits.extend(sync_edits)
+            except UnboundSyncDeclaration as unbound_exc:
+                return {
+                    "success": False,
+                    "error": str(unbound_exc),
+                    "candidate_count": len(candidate_nodes),
+                    "required_target_count": len(required_targets),
+                    "extracted_count": 0,
+                    "missing_required": self._merge_dropped_required(
+                        required_targets, dropped_structured, []
+                    ),
+                    "fix_source": fix_source,
+                }
 
         if not fix_plan and not extra_edits:
             return {
@@ -295,7 +386,7 @@ class FixCodeExtractorTool(BaseTool):
                 "candidate_count": len(candidate_nodes),
                 "required_target_count": len(required_targets),
                 "extracted_count": 0,
-                "missing_required": required_targets,
+                "missing_required": self._merge_dropped_required(required_targets, dropped_structured, []),
                 "fix_source": fix_source,
             }
         if not isinstance(fix_plan, dict):
@@ -335,6 +426,7 @@ class FixCodeExtractorTool(BaseTool):
                         break
                 if not matched:
                     missing_required.append(t)
+        missing_required = self._merge_dropped_required(missing_required, dropped_structured, edits)
 
         if strict_required and missing_required:
             return {

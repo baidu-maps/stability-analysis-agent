@@ -19,7 +19,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from daemon import server
-from protocol.models import RunRequest
+from core.protocol.models import RunRequest
 
 
 def _write_eligible_report(report_dir: Path) -> None:
@@ -99,7 +99,7 @@ class VectorDbCommitApiTests(unittest.TestCase):
             run.status = "done"
             run.report_dir = str(report_dir)
             with mock.patch(
-                "rag.case_writer.commit_from_report_dir",
+                "core.rag.case_writer.commit_from_report_dir",
                 return_value={"ok": True, "pattern_id": "pattern_demo", "vector_db_path": str(tmp)},
             ):
                 status, data = self._request("POST", f"/runs/{run.run_id}/vector-db/commit", {})
@@ -117,7 +117,7 @@ class VectorDbCommitApiTests(unittest.TestCase):
             run.status = "done"
             run.report_dir = str(report_dir)
             with mock.patch(
-                "rag.case_writer.commit_from_report_dir",
+                "core.rag.case_writer.commit_from_report_dir",
                 return_value={"ok": False, "error": "remote vector store is not implemented yet"},
             ):
                 status, data = self._request("POST", f"/runs/{run.run_id}/vector-db/commit", {})

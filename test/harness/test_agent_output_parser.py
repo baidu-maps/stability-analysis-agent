@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from services.agent_output_parser import extract_json_object, parse_agent_decision, parse_analysis_report
+from core.reasoning.agent_output_parser import extract_json_object, parse_agent_decision, parse_analysis_report
 
 
 class AgentOutputParserTests(unittest.TestCase):

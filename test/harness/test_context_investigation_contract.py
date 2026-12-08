@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.agent_output_parser import parse_agent_decision
-from services.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
-from services.verification import VerificationResult, verification_observation
+from core.reasoning.agent_output_parser import parse_agent_decision
+from core.context.context_engine import ContextEngine, ContextEngineConfig, ContextResolverRegistry
+from core.evaluation.verification import VerificationResult, verification_observation
 
 
 class ContextInvestigationContractTest(unittest.TestCase):

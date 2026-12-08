@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.crash_repo_map import CrashRepoMap, RepoMapSnapshot, render_repo_map
+from core.context.crash_repo_map import CrashRepoMap, RepoMapSnapshot, render_repo_map
 
 
 class CrashRepoMapTests(unittest.TestCase):
