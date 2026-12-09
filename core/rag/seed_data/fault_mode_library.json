@@ -719,6 +719,28 @@
     "enabled": true
   },
   {
+    "rule_id": "fm_double_free_shared_ptr_member_race",
+    "rule_name": "并发：shared_ptr成员跨线程copy/assign导致引用计数损坏",
+    "trigger_condition": "signal~=SIGTRAP|SIGABRT AND crash_reason~=double free|may double free AND stack_functions~=shared_ptr|__release_shared|__shared_weak_count",
+    "required_features": [
+      "signal",
+      "crash_reason",
+      "stack_functions"
+    ],
+    "conclusion_type": "fault_mode",
+    "conclusion_payload": {
+      "pattern": "double_free_shared_ptr_member_race",
+      "root_cause_l1": "并发安全违规",
+      "root_cause_l2": "数据竞态",
+      "root_cause_l3": "同一 std::shared_ptr 成员跨线程无同步 copy/assign，控制块引用计数损坏后在析构路径触发 double free",
+      "evidence_tier": 3,
+      "fix_direction": "最小修复只串行化该 shared_ptr 成员的 load/store：getter 锁内拷贝返回；setter 创建放锁外、仅赋值进锁；函数内若有 make_shared/reset/赋值替换成员，只锁这一次赋值，字段读写改用锁下本地快照。禁止整段业务持锁；RunLoop 调度帧只作上下文。可选 atomic_load/atomic_store（须全路径统一）",
+      "responsibility": "application"
+    },
+    "confidence_score": 0.9,
+    "enabled": true
+  },
+  {
     "rule_id": "fm_concurrency_stl_multithread",
     "rule_name": "并发：STL容器多线程读写",
     "trigger_condition": "signal~=SIGSEGV AND stack_functions~=std::vector|std::map|std::list|std::deque|std::unordered",

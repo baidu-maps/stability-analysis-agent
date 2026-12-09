@@ -296,7 +296,7 @@ class PatchApplyabilityGate:
 
 
 class FixFormatGate:
-    """C2：修复代码不能是带占位的 class 骨架，也不能臆造同步成员。"""
+    """C2：修复代码不能是带占位的 class 骨架；新锁须经两行声明块或上下文授权。"""
 
     name = "fix_format"
     layer = "change"

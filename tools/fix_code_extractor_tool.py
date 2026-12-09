@@ -16,6 +16,7 @@ from core.services.code_fixer import (
     CodeFixer,
     extract_candidate_nodes,
     extract_analysis_file_hint_edits,
+    promote_read_file_function_candidates,
     _extract_include_directive_edits,
     _extract_member_declaration_edits,
     _extract_global_declaration_edits,
@@ -197,6 +198,21 @@ class FixCodeExtractorTool(BaseTool):
         if not isinstance(code_context, dict):
             return {"success": False, "error": "code_context 必须为 object"}
 
+        code_roots = [
+            str(p) for p in (input_data.get("code_roots") or []) if str(p or "").strip()
+        ]
+        # 必改点名但图节点缺失时（常见于写路径仅进了提示词完整签名、未进 graph.nodes），
+        # 按 code_roots 定位定义并补候选，否则 required_targets 会静默缩成只剩读侧。
+        promote_read_file_function_candidates(
+            code_context,
+            analysis_text=analysis_text,
+            context_session=(
+                input_data.get("context_session")
+                if isinstance(input_data.get("context_session"), dict)
+                else None
+            ),
+            code_roots=code_roots,
+        )
         candidate_nodes = extract_candidate_nodes(code_context)
         if not candidate_nodes:
             return {"success": False, "error": "code_context 未提供可替换函数候选", "candidate_count": 0}
@@ -210,10 +226,6 @@ class FixCodeExtractorTool(BaseTool):
             required_targets = _ensure_owner_class_methods_in_targets(
                 code_context, required_names, required_targets
             )
-
-        code_roots = [
-            str(p) for p in (input_data.get("code_roots") or []) if str(p or "").strip()
-        ]
         fixer = CodeFixer(llm_adapter=None)
         # 机器可读通道优先：先解析 ```json {"fix_edits": [...]} ```，作为权威修复来源。
         structured_edits, dropped_structured = self._scan_structured_fix_edits(analysis_text)

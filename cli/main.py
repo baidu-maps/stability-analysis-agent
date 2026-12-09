@@ -5021,25 +5021,19 @@ def _reportable_analysis_result(result: Dict[str, Any]) -> Dict[str, Any]:
 def _apply_runtime_budget_to_config(config: SystemConfig, args: argparse.Namespace) -> None:
     meta = dict(config.metadata) if isinstance(config.metadata, dict) else {}
     budget = dict(meta.get("runtime_budget") or {}) if isinstance(meta.get("runtime_budget"), dict) else {}
-    fast = getattr(args, "intel_profile", None) == "fast"
-    if fast:
-        from core.reasoning.fast_apply_policy import DEFAULT_FAST_APPLY_CALLS
-
-        budget.setdefault("max_llm_calls", DEFAULT_FAST_APPLY_CALLS if getattr(args, "apply_ai_fixes", False) else 4)
-        budget.setdefault("max_total_seconds", 360.0)
-        if hasattr(args, "max_tool_calls"):
-            budget.setdefault("max_tool_calls", 32)
+    # intel_profile=fast 只收紧源码定位/理解；LLM 调用次数与墙钟预算与其它档一致。
+    defaults = {"max_llm_calls": 8, "max_total_seconds": 3600.0, "max_tool_calls": 32}
     for key, arg_name, cast in (
         ("max_llm_calls", "max_llm_calls", int),
         ("max_tool_calls", "max_tool_calls", int),
         ("max_total_seconds", "max_runtime_seconds", float),
     ):
         raw = getattr(args, arg_name, None)
-        if raw is None and not fast and hasattr(args, arg_name):
-            # Keep the effective non-fast parser defaults unchanged.
-            raw = {"max_llm_calls": 8, "max_total_seconds": 3600.0, "max_tool_calls": 32}[key]
-        if raw or (fast and raw == 0):
+        if raw is not None:
+            # CLI 显式值（含 0=不限）覆盖配置。
             budget[key] = cast(raw)
+        elif key not in budget:
+            budget[key] = cast(defaults[key])
     if budget:
         meta["runtime_budget"] = budget
         config.metadata = meta

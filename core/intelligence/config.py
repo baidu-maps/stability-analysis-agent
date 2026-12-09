@@ -193,7 +193,8 @@ def apply_fast_analysis_policy(problem: Dict[str, Any]) -> None:
     ceiling. Scan knobs are clamped to their provider ranges, preserving zero
     where it means disabled. Also disables filename-index lazy build,
     knowledge-pack seed grep, and lifecycle full-repo rg for the first pass.
-    LLM model selection and explicit round counts remain independent.
+    LLM model selection, call-count / wall-clock budgets, and failover follow
+    the same defaults as other profiles; only retrieval depth is tightened here.
     """
     profile = problem.get("intel_profile")
     if not isinstance(profile, str) or profile.strip().lower() != "fast":

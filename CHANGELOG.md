@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.9.3] - 2026-12-09
+
+### Changed
+
+- `intel_profile=fast` 只收紧源码定位与理解（扫描量、默认分析轮次）。LLM 调用次数、墙钟和模型 failover 与其它档一致：默认最多 8 次调用、3600 秒，超时或冷却按 `models` 池完整切换。只有显式 `reserve_repair_llm_calls=true` 才为补丁生成和评审预留最多两次。
+
+### Fixed
+
+- 新增标准互斥锁不再要求知识包点名。两行声明块（锚点已有成员 + `mutable std::mutex`，可含 `#include <mutex>`）即视为授权；无声明块地引用新锁仍会被拦住，但不得因此改成「需人工处理」而省略补丁。
+- `std::shared_ptr` 成员跨线程 copy/assign 导致 double free 时，最小修复只串行化该成员的 load/store，不把整段业务包进同一把锁。新增故障模式 `fm_double_free_shared_ptr_member_race`。
+- 补丁提取前按 `code_roots` 补齐图中缺失的写路径候选，避免必改目标只剩读侧；函数签名会剥掉误带的内联函数体；模板、宏或折行签名不再被词边界探测误判为未定义。
+
 ## [1.7.9.2] - 2026-12-08
 
 ### Fixed

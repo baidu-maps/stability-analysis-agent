@@ -255,15 +255,8 @@ class ConfigDrivenExecutor:
         meta = self.config.metadata if isinstance(self.config.metadata, dict) else {}
         budget_cfg = meta.get("runtime_budget") if isinstance(meta.get("runtime_budget"), dict) else {}
         max_llm = int(budget_cfg.get("max_llm_calls") or 0)
-        from core.reasoning.fast_apply_policy import DEFAULT_FAST_APPLY_CALLS, fast_apply
-
-        if fast_apply(problem):
-            # Rounds count analysis turns only; never reinterpret an explicit
-            # zero (unlimited) as a limit including repair/review calls.
-            max_llm = int(budget_cfg.get("max_llm_calls", DEFAULT_FAST_APPLY_CALLS) or 0)
-        elif max_llm <= 0 and isinstance(problem, dict) and not (
-            problem.get("intel_profile") == "fast" and "max_llm_calls" in budget_cfg
-        ):
+        # fast 不再单独收紧 LLM 次数；仅当未配置次数且给出了轮次上限时，用轮次作弱默认。
+        if max_llm <= 0 and isinstance(problem, dict) and "max_llm_calls" not in budget_cfg:
             try:
                 rounds = int(problem.get("max_agent_rounds") or 0)
             except (TypeError, ValueError):

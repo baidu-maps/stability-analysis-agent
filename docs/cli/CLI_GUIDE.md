@@ -172,7 +172,8 @@ python3 cli/main.py cancel <run_id> --daemon http://127.0.0.1:8765
 
 要加快首次源码定位，在 CLI 传 `--intel-profile fast`，或在 daemon 请求中设置
 `"intel_profile": "fast"`。它限制 04b 的扫描量，不建 ctags 或文件名索引，并跳过
-首轮全仓生命周期搜索；不改变 LLM 模型。需要更广的符号或调用关系时，使用
+首轮全仓生命周期搜索；默认分析轮次更少。不改变 LLM 模型，也不再单独收紧 LLM
+调用次数/墙钟/failover（与其它档一致）。需要更广的符号或调用关系时，使用
 `balanced` 或 `precise`。预算、局部未命中和重放行为见[源码检索档位说明](../architecture/CODE_SEARCH_FAST_PROFILE.md)。
 
 `external_agent_evaluation` 默认关闭。启用后会额外生成供 Codex、Cursor 等工具手动分析和提交结果的 `external_agent_evaluation/` 文件，不会自动调用这些工具。

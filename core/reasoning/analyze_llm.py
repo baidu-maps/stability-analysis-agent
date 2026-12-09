@@ -396,16 +396,14 @@ def call_analyze_llm_with_retries(
     router_state = problem.get("_llm_router_state") if isinstance(problem, dict) else None
     max_endpoint_attempts = 1
     if router_state is not None and getattr(router_state, "failover_enabled", False):
+        # fast+apply 与其它档一致：可按 models 池完整 failover，不再截成最多 2 次。
         max_endpoint_attempts = max(1, len(getattr(router_state, "pool", []) or []) or 1)
-    if quick_repair:
-        max_endpoint_attempts = min(2, max_endpoint_attempts)
 
     llm_response = None
     last_llm_exc: Optional[Exception] = None
     endpoint_switches = 0
-    # One transport recovery: switch if there is another endpoint, otherwise
-    # keep the single transient retry. Neither path bypasses runtime admission.
-    same_model_retries_left = 0 if quick_repair and max_endpoint_attempts > 1 else 1
+    # 超时/冷却直接换模型（should_failover_model_immediately）；其它可恢复错误保留一次同模重试。
+    same_model_retries_left = 1
     while endpoint_switches < max_endpoint_attempts:
         llm_response = None
         best_response = None
@@ -561,8 +559,6 @@ def call_analyze_llm_with_retries(
                     duration_ms=duration_ms,
                     error=cause,
                 )
-                if quick_repair and endpoint_switches + 1 >= max_endpoint_attempts:
-                    break
                 # Do not announce a switch that cannot make another request.
                 _analysis_request_timeout(context, router_state, reserve_llm_calls)
                 next_endpoint = failover_next(router_state, cause=cause)

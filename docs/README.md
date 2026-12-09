@@ -42,6 +42,7 @@ docs/
 |------|------|
 | [architecture/README.md](./architecture/README.md) | 系统架构 |
 | [architecture/ARCHITECTURE_DIAGRAM.md](./architecture/ARCHITECTURE_DIAGRAM.md) | 架构图 |
+| [architecture/RELEASE_1.7.9.md](./architecture/RELEASE_1.7.9.md) | 1.7.9.1 / 1.7.9.2 关键改动（`core/` 整合与 wheel 修复） |
 
 ### CLI
 

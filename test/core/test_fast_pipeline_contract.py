@@ -299,12 +299,12 @@ class FastPolicyTest(unittest.TestCase):
         self.assertEqual(problem['max_nearby_module_scan_files'], 64)
         self.assertEqual(problem['lifecycle_search_max_results'], 0)
 
-    def test_fast_llm_budget_is_shared_and_explicit_limits_win(self):
+    def test_fast_llm_budget_matches_other_profiles_and_explicit_limits_win(self):
         from cli.main import _apply_runtime_budget_to_config
         config = SimpleNamespace(metadata={})
         _apply_runtime_budget_to_config(config, SimpleNamespace(intel_profile='fast'))
-        self.assertEqual(config.metadata['runtime_budget']['max_llm_calls'], 4)
-        self.assertEqual(config.metadata['runtime_budget']['max_total_seconds'], 360)
+        self.assertEqual(config.metadata['runtime_budget']['max_llm_calls'], 8)
+        self.assertEqual(config.metadata['runtime_budget']['max_total_seconds'], 3600.0)
         _apply_runtime_budget_to_config(config, SimpleNamespace(intel_profile='fast', max_llm_calls=2))
         self.assertEqual(config.metadata['runtime_budget']['max_llm_calls'], 2)
 

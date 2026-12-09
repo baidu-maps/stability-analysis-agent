@@ -15,7 +15,7 @@ from core.reasoning.agent_context_loop import (
     run_agent_context_loop,
 )
 from core.reasoning.analyze_llm import call_analyze_llm_with_phase
-from core.reasoning.fast_apply_policy import AnalysisAllocation, REPAIR_CALLS, fast_apply
+from core.reasoning.fast_apply_policy import AnalysisAllocation, fast_apply
 from core.context.context_engine import (
     ContextEngine,
     ContextEngineConfig,
@@ -142,10 +142,9 @@ def build_analyze_context_loop_hooks(
         reserve = 0
         if allocation is not None:
             reserve = allocation.repair_reserve
-        elif fast_apply(problem):
-            # Unlimited calls can still have a finite wall-clock deadline.
-            reserve = REPAIR_CALLS
         elif run_budget is not None and run_budget.max_llm_calls > 0:
+            # Same mid-run holdback as non-fast: keep one slot for a later turn
+            # when the budget is finite; do not freeze two slots just for fast.
             remaining = run_budget.max_llm_calls - run_budget.llm_calls
             if remaining > 1 and round_index < min(resolve_max_agent_rounds(problem), run_budget.max_llm_calls) - 1:
                 reserve = 1

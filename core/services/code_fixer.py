@@ -163,8 +163,43 @@ def _normalize_signature_key(signature: str) -> str:
     return s.rstrip("{").rstrip()
 
 
+def _strip_trailing_function_body(signature: str) -> str:
+    """去掉签名后误带的内联函数体（如 ``get() {return x; }`` → ``get()``）。
+
+    只剥参数列表闭合括号之后的 ``{...}``；默认参数里的 ``{`` 仍在括号内，不受影响。
+    """
+    text = str(signature or "").rstrip()
+    if "{" not in text:
+        return text
+    depth = 0
+    angle = 0
+    close_paren = -1
+    for index, char in enumerate(text):
+        if char == "<":
+            angle += 1
+            continue
+        if char == ">" and angle:
+            angle -= 1
+            continue
+        if angle:
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                close_paren = index
+    if close_paren < 0:
+        return text
+    after = text[close_paren + 1 :]
+    brace = after.find("{")
+    if brace < 0:
+        return text
+    return (text[: close_paren + 1] + after[:brace]).rstrip()
+
+
 def sanitize_function_signature(signature: str) -> str:
-    """去掉 NAMESPACE 宏、孤立 '}' 等污染，保留可定位的函数签名。"""
+    """去掉 NAMESPACE 宏、孤立 '}'、内联函数体等污染，保留可定位的函数签名。"""
     s = " ".join(str(signature or "").split()).strip()
     if not s or s == "unknown function":
         return s
@@ -187,8 +222,8 @@ def sanitize_function_signature(signature: str) -> str:
     # Do not truncate at the first ')': default arguments, nested parameter
     # types, cv/ref overloads and trailing returns are part of the write target.
     # Do not guess a signature from a polluted code fragment at the write boundary.
-    return s.removesuffix(";").rstrip().removesuffix("{").rstrip()
-
+    s = s.removesuffix(";").rstrip().removesuffix("{").rstrip()
+    return _strip_trailing_function_body(s)
 
 def _signature_is_plausible_for_edit(signature: str) -> bool:
     clean = sanitize_function_signature(signature)
@@ -3233,9 +3268,7 @@ def promote_read_file_function_candidates(
             if key in seen:
                 continue
             signature = name if "(" in str(name) else f"{simple}()"
-            # 析构名 `~CVStyle` 过不了词边界探测，直接按签名切函数体。
-            if "~" not in str(name) and not _source_defines_function(source, simple):
-                continue
+            # 直接按签名切完整定义；不要先用词边界探测挡掉（模板/宏/折行签名常误判为未定义）。
             node = _candidate_node_from_defined_source(path, source, signature)
             if not node:
                 continue

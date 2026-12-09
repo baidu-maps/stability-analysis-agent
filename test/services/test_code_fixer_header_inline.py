@@ -17,6 +17,7 @@ from core.services.code_fixer import (
     extract_analysis_file_hint_edits,
     extract_candidate_nodes,
     promote_read_file_function_candidates,
+    sanitize_function_signature,
 )
 from tools.fix_code_extractor_tool import FixCodeExtractorTool
 
@@ -106,6 +107,85 @@ def _analysis(body: str = "return nullptr;") -> str:
 
 class HeaderInlineCandidateTests(unittest.TestCase):
     """候选提升与完整性门禁。"""
+
+    def test_sanitize_strips_one_line_inline_body(self) -> None:
+        self.assertEqual(
+            sanitize_function_signature(
+                "std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }"
+            ),
+            "std::shared_ptr<Node3D> getNode3D()",
+        )
+        self.assertEqual(
+            sanitize_function_signature("int f(T x = T{})"),
+            "int f(T x = T{})",
+        )
+
+    def test_qualified_replacement_applies_to_header_inline(self) -> None:
+        """模型常输出 Class::method，目标却是头文件内联无限定名定义。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            header = root / "BmModelRenderObj.h"
+            header.write_text(
+                "class BmModelRenderBase {\n"
+                "public:\n"
+                "    std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }\n"
+                "    std::shared_ptr<Node3D> m_spNode3D;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            signature = "std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }"
+            code_context = {
+                "graph": {
+                    "nodes": [
+                        {
+                            "type": "function",
+                            "file": str(header),
+                            "signature": signature,
+                            "snippet": [
+                                "    std::shared_ptr<Node3D> getNode3D() {return m_spNode3D; }"
+                            ],
+                        }
+                    ]
+                }
+            }
+            plan = {
+                "summary": "inline",
+                "edits": [
+                    {
+                        "file": str(header),
+                        "edit_type": "member_declaration",
+                        "old_text": "    std::shared_ptr<Node3D> m_spNode3D;",
+                        "new_text": (
+                            "    std::shared_ptr<Node3D> m_spNode3D;\n"
+                            "    mutable std::mutex m_spNode3DMutex;"
+                        ),
+                        "reason": "add mutex",
+                    },
+                    {
+                        "file": str(header),
+                        "function_signature": signature,
+                        "replacement_code": (
+                            "std::shared_ptr<Node3D> BmModelRenderBase::getNode3D()\n"
+                            "{\n"
+                            "    std::lock_guard<std::mutex> lock(m_spNode3DMutex);\n"
+                            "    return m_spNode3D;\n"
+                            "}\n"
+                        ),
+                        "reason": "test",
+                    },
+                ],
+            }
+            result = CodeFixer(llm_adapter=None).apply_fix_plan(
+                plan,
+                extract_candidate_nodes(code_context),
+                [str(root)],
+                backup_original_sources=False,
+                code_context=code_context,
+            )
+            self.assertTrue(result.success, result.to_dict())
+            text = header.read_text(encoding="utf-8")
+            self.assertIn("lock(m_spNode3DMutex)", text)
+            self.assertNotIn("BmModelRenderBase::getNode3D", text)
 
     def test_one_line_inline_is_a_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

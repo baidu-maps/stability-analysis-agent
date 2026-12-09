@@ -56,7 +56,26 @@ DemoMapStatus DemoMapOperator::GetMapStatus()
         self.assertIn("m_pBaseMapControlMutex", invented)
         feedback = should_revise_for_fix_format(prompt=prompt, analysis=analysis)
         self.assertIsNotNone(feedback)
-        self.assertIn("臆造", feedback or "")
+        self.assertIn("未授权", feedback or "")
+
+    def test_two_line_declaration_authorizes_new_mutex(self):
+        analysis = """
+## 修复代码
+```cpp
+std::shared_ptr<Node3D> m_spNode3D;
+mutable std::mutex m_spNode3DMutex;
+```
+```cpp
+std::shared_ptr<Node3D> Foo::getNode3D() const
+{
+    std::lock_guard<std::mutex> lock(m_spNode3DMutex);
+    return m_spNode3D;
+}
+```
+"""
+        prompt = "member_fields: m_spNode3D"
+        self.assertEqual(invented_sync_members_in_fix(analysis, prompt), [])
+        self.assertIsNone(should_revise_for_fix_format(prompt=prompt, analysis=analysis))
 
     def test_known_mutex_in_prompt_skips_revision(self):
         analysis = """
@@ -72,7 +91,6 @@ DemoMapStatus Foo::Get()
         prompt = "疑似同步原语成员：m_clRouteInfoMutex"
         self.assertEqual(invented_sync_members_in_fix(analysis, prompt), [])
         self.assertIsNone(should_revise_for_fix_format(prompt=prompt, analysis=analysis))
-
 
 class FixFormatRevisionLoopTests(unittest.TestCase):
     """context-loop 在格式不合格时续一轮。"""
