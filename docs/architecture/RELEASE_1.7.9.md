@@ -58,9 +58,9 @@ wheel 的包列表在这次提交里加上了 `domain` 和上述 `core.*` 子包
 
 ### fast 检索边界
 
-`intel_profile=fast` 收紧首轮和多轮的源码检索：默认不做 ctags 预热和全仓符号索引，锚点搜索只把显式文件列表交给 rg，并带目录数、文件数、调用次数和时间预算。未命中不回退全仓。预算耗尽或后端不可用标为 degraded，不当成符号不存在。LLM 调用次数、墙钟预算与模型 failover 与其它档一致，不再因 fast+apply 预扣改码名额或只允许切一次模型。
+代码定位/理解产品档位为 **`fast` / `deep`**（当前调试默认 `fast`）。`intel_profile=fast` 收紧首轮和多轮的源码检索：默认不做 ctags 预热和全仓符号索引，锚点搜索只把显式文件列表交给 rg，并带目录数、文件数、调用次数和时间预算。未命中不回退全仓。预算耗尽或后端不可用标为 degraded，不当成符号不存在。LLM 调用次数、墙钟预算与模型 failover 与 deep 一致，不再因 fast+apply 预扣改码名额或只允许切一次模型。
 
-fast 也限制分析轮次、LLM 调用次数和总运行时间，并下调 04b 扫描量。它不改模型选择，也不是端到端硬超时。细节见 [CODE_SEARCH_FAST_PROFILE.md](./CODE_SEARCH_FAST_PROFILE.md)。
+fast 另限制默认分析轮次并下调 04b 扫描量。它不改模型选择，也不是端到端硬超时。旧名 `balanced`/`precise` 归一为 deep。细节见 [CODE_SEARCH_FAST_PROFILE.md](./CODE_SEARCH_FAST_PROFILE.md)。
 
 ### 专业调查与证据挑战
 

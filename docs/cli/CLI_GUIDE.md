@@ -170,11 +170,12 @@ python3 cli/main.py cancel <run_id> --daemon http://127.0.0.1:8765
 
 完整字段见 [DAEMON_SERVER_GUIDE.md](./DAEMON_SERVER_GUIDE.md)。
 
-要加快首次源码定位，在 CLI 传 `--intel-profile fast`，或在 daemon 请求中设置
-`"intel_profile": "fast"`。它限制 04b 的扫描量，不建 ctags 或文件名索引，并跳过
-首轮全仓生命周期搜索；默认分析轮次更少。不改变 LLM 模型，也不再单独收紧 LLM
-调用次数/墙钟/failover（与其它档一致）。需要更广的符号或调用关系时，使用
-`balanced` 或 `precise`。预算、局部未命中和重放行为见[源码检索档位说明](../architecture/CODE_SEARCH_FAST_PROFILE.md)。
+代码定位/理解只有两档：
+
+- **`fast`（当前默认，调试 / 冒烟）**：有界局部 rg，不预热 ctags/文件名索引；收紧 04b 扫描与默认分析轮次。联调阶段默认走此档。
+- **`deep`（企业生产）**：ctags + 文件名索引 + rg；可用则 clang 调用边；`compile_db=check`。相对普通 AI 编程工具，允许花更多时间做定位与理解。生产就绪后改默认或请求显式传 `deep`。
+
+CLI：`--intel-profile fast|deep`；HTTP 同名字段。旧名 `balanced` / `precise` 仍接受，均归一为 `deep`。fast 与 deep 的定位缓存 / crash-replay 证据键不共用。细节见[源码检索档位说明](../architecture/CODE_SEARCH_FAST_PROFILE.md)。
 
 `external_agent_evaluation` 默认关闭。启用后会额外生成供 Codex、Cursor 等工具手动分析和提交结果的 `external_agent_evaluation/` 文件，不会自动调用这些工具。
 

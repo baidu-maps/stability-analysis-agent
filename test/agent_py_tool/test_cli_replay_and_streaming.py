@@ -87,7 +87,6 @@ class TestCliReplayAndStreaming(unittest.TestCase):
             tmp.write("demo crash")
             crash_path = tmp.name
         try:
-            from core.context.context_engine import DEFAULT_AGENT_ROUNDS
             args = build_parser().parse_args([
                 "--crash-log-file", crash_path, "--prompt-mode", "analysis",
                 "--library-dir", "/tmp/lib", "--no-apply-ai-fixes",
@@ -104,7 +103,9 @@ class TestCliReplayAndStreaming(unittest.TestCase):
             self.assertEqual(record["schema_version"], 2)
             self.assertEqual(record["crash_input"]["source"], "file")
             self.assertEqual(record["effective_parameters"]["agent_loop"], "context_loop")
-            self.assertEqual(record["effective_parameters"]["max_agent_rounds"], DEFAULT_AGENT_ROUNDS)
+            # 当前默认 intel_profile=fast → 分析轮次默认 3
+            self.assertEqual(record["effective_parameters"]["intel_profile"], "fast")
+            self.assertEqual(record["effective_parameters"]["max_agent_rounds"], 3)
             self.assertTrue(record["effective_parameters"]["streaming"])
             self.assertFalse(
                 record["effective_parameters"]["external_agent_evaluation"]

@@ -144,7 +144,7 @@ class FastSearchContractTest(unittest.TestCase):
             self.assertEqual(self.ci.search_code('target', mode='find_symbol', prefer_anchor_local=False)
                              ['definitions'][0]['source'], 'rg')
             self.assertTrue(self.ci.locate_symbol('target', prefer_anchor_local=False))
-        custom = CodeIntelligence([self.root], config={'profile': 'balanced', 'symbol_backend': 'rg'})
+        custom = CodeIntelligence([self.root], config={'profile': 'deep', 'symbol_backend': 'rg'})
         self.assertEqual(custom.search('symbol', 'target')['locations'][0]['source'], 'rg')
         direct = RepoSearchService([str(self.root)], use_ctags_index=False)
         self.assertTrue(direct.execute({'mode': 'find_symbol', 'query': 'target'})['definitions'])

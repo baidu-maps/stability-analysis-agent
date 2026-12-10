@@ -100,7 +100,9 @@ def evidence_material(request: Dict[str, Any]) -> Dict[str, Any]:
     }
     for key in EVIDENCE_PARAM_KEYS:
         material[key] = effective.get(key)
-    if str(effective.get("intel_profile") or "").strip().lower() == "fast":
+    from core.intelligence.config import is_fast_intel_profile
+
+    if is_fast_intel_profile(effective.get("intel_profile")):
         from core.intelligence.config import FAST_SCAN_CEILINGS, FAST_SEED_SECONDS, apply_fast_analysis_policy
 
         # 只取影响源码的输入；模型、输出方式及轮数均不属于源码策略。

@@ -304,7 +304,9 @@ def resolve_initial_analysis_effort(context: Any, problem: Optional[Dict[str, An
     llm = getattr(context, "llm", None)
     if not bool(getattr(llm, "supports_effort", False)):
         return None
-    if isinstance(problem, dict) and problem.get("intel_profile") == "fast":
+    from core.intelligence.config import is_fast_intel_profile
+
+    if isinstance(problem, dict) and is_fast_intel_profile(problem.get("intel_profile")):
         return "low"
     configured = str(getattr(llm, "effort", "") or "").strip().lower()
     if not configured:

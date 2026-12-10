@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.9.4] - 2026-12-10
+
+### Changed
+
+- 代码定位/理解产品档位收敛为 **`fast` / `deep`**。当前调试阶段默认 **`fast`**；`deep` 为企业生产（原 balanced 能力矩阵）。旧名 `balanced` / `precise` 仍接受并归一为 `deep`。
+
 ## [1.7.9.3] - 2026-12-09
 
 ### Changed

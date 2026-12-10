@@ -7,7 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.intelligence import CodeIntelligence
-from core.intelligence.config import CodeIntelConfig, adaptive_config, resolve_config
+from core.intelligence.config import (
+    CodeIntelConfig,
+    adaptive_config,
+    normalize_intel_profile,
+    resolve_config,
+)
 
 
 class CodeIntelConfigTest(unittest.TestCase):
@@ -26,7 +31,8 @@ class CodeIntelConfigTest(unittest.TestCase):
         self.assertEqual(cfg.call_edge, "clang")
         self.assertEqual(cfg.semantic, "off")
         self.assertEqual(resolve_config({"call_edge": "rg"}).call_edge, "rg")
-        self.assertEqual(resolve_config(None).call_edge, "auto")
+        self.assertEqual(resolve_config(None).call_edge, "off")  # default profile = fast
+        self.assertEqual(resolve_config(None).symbol_backend, "rg")
 
     def test_facade_accepts_config(self) -> None:
         ci = CodeIntelligence(["/tmp"], config={"call_edge": "off"})
@@ -37,8 +43,11 @@ class CodeIntelConfigTest(unittest.TestCase):
         self.assertEqual(graph._call_edge_mode, "off")
 
     def test_adaptive_small_repo_semantic_on(self) -> None:
-        # Small repo keeps semantic on.
-        cfg = adaptive_config(["examples/crash_cases/demo_basic/code_dir"])
+        # deep + small repo keeps semantic on (default profile is fast and pins semantic=off).
+        cfg = adaptive_config(
+            ["examples/crash_cases/demo_basic/code_dir"],
+            {"profile": "deep"},
+        )
         self.assertEqual(cfg.semantic, "on")
 
     def test_explicit_semantic_respected(self) -> None:
@@ -49,7 +58,7 @@ class CodeIntelConfigTest(unittest.TestCase):
     def test_pinned_configs_never_walk_for_repo_size(self) -> None:
         configs = (
             "fast", {"profile": "fast"}, {"profile": "fast", "semantic": "on"},
-            {"profile": "precise"}, {"semantic": "off"}, CodeIntelConfig(semantic="on"),
+            {"semantic": "off"}, CodeIntelConfig(semantic="on"),
             resolve_config("fast"),
         )
         with patch("core.intelligence.config.is_large_repo") as size:
@@ -58,7 +67,12 @@ class CodeIntelConfigTest(unittest.TestCase):
                     self.assertEqual(adaptive_config(["/repo"], config), resolve_config(config))
             size.assert_not_called()
 
-    def test_unpinned_balanced_still_adapts(self) -> None:
+    def test_unpinned_deep_still_adapts(self) -> None:
+        with patch("core.intelligence.config.is_large_repo", return_value=True) as size:
+            self.assertEqual(adaptive_config(["/repo"], {"profile": "deep"}).semantic, "off")
+            size.assert_called_once_with(["/repo"])
+
+    def test_legacy_balanced_alias_adapts_like_deep(self) -> None:
         with patch("core.intelligence.config.is_large_repo", return_value=True) as size:
             self.assertEqual(adaptive_config(["/repo"], {"profile": "balanced"}).semantic, "off")
             size.assert_called_once_with(["/repo"])
@@ -76,19 +90,28 @@ class CodeIntelConfigTest(unittest.TestCase):
         self.assertEqual(cfg.call_edge, "off")
         self.assertEqual(cfg.semantic, "off")
 
-    def test_profile_precise_preset(self) -> None:
-        cfg = resolve_config("precise")
-        self.assertEqual(cfg.call_edge, "clang")
-        self.assertEqual(cfg.compile_db, "generate")
+    def test_profile_deep_preset(self) -> None:
+        cfg = resolve_config("deep")
+        self.assertEqual(cfg.symbol_backend, "ctags")
+        self.assertEqual(cfg.file_backend, "index")
+        self.assertEqual(cfg.call_edge, "auto")
+        self.assertEqual(cfg.compile_db, "check")
+
+    def test_legacy_aliases_normalize_to_deep(self) -> None:
+        self.assertEqual(normalize_intel_profile("balanced"), "deep")
+        self.assertEqual(normalize_intel_profile("precise"), "deep")
+        self.assertEqual(resolve_config("balanced").to_dict(), resolve_config("deep").to_dict())
+        self.assertEqual(resolve_config("precise").to_dict(), resolve_config("deep").to_dict())
 
     def test_profile_dict_override_wins(self) -> None:
         cfg = resolve_config({"profile": "fast", "text_search": "python"})
         self.assertEqual(cfg.text_search, "python")  # override
         self.assertEqual(cfg.symbol_backend, "rg")    # from preset
 
-    def test_unknown_profile_falls_back_balanced(self) -> None:
+    def test_unknown_profile_falls_back_default_fast(self) -> None:
         cfg = resolve_config("nonsense")
-        self.assertEqual(cfg.symbol_backend, "ctags")
+        self.assertEqual(cfg.symbol_backend, "rg")
+        self.assertEqual(cfg.call_edge, "off")
 
 
 class SearchMatrixDedupTest(unittest.TestCase):
@@ -107,7 +130,7 @@ class SearchMatrixDedupTest(unittest.TestCase):
             self.assertEqual(out["mode"], "text")
 
     def test_file_uses_index_backend(self) -> None:
-        ci = CodeIntelligence([str(self.root)])
+        ci = CodeIntelligence([str(self.root)], config={"profile": "deep"})
         out = ci.search("file", "a.cpp")
         self.assertEqual(out["mode"], "file")
         self.assertTrue(out["success"])

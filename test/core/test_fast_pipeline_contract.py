@@ -56,9 +56,10 @@ class FastPolicyTest(unittest.TestCase):
         self.assertEqual(problem['max_direct_callers'], 2)
         self.assertEqual(resolve_max_agent_rounds({'intel_profile': 'fast', 'scope': 'full'}), 3)
         self.assertEqual(resolve_max_agent_rounds({'intel_profile': 'fast', 'max_agent_rounds': 5}), 5)
-        balanced = {'intel_profile': 'balanced', 'use_ctags_index': True}
-        apply_fast_analysis_policy(balanced)
-        self.assertEqual(balanced, {'intel_profile': 'balanced', 'use_ctags_index': True})
+        deep = {'intel_profile': 'balanced', 'use_ctags_index': True}
+        apply_fast_analysis_policy(deep)
+        # Legacy balanced is rewritten to deep; fast ceilings are not applied.
+        self.assertEqual(deep, {'intel_profile': 'deep', 'use_ctags_index': True})
 
     def test_policy_normalizes_invalid_budgets_idempotently(self):
         for invalid in (None, '', 'not a number', [], float('nan'), float('inf')):
@@ -252,7 +253,7 @@ class FastPolicyTest(unittest.TestCase):
             files.return_value.is_ready.return_value = True
             files.return_value.lookup.return_value = [str(src)]
             out = CodeContentProviderTool(backend='regex').execute({
-                'intel_profile': 'balanced', 'use_ctags_index': False, 'code_roots': [tmp],
+                'intel_profile': 'deep', 'use_ctags_index': False, 'code_roots': [tmp],
                 'resolved_stack': self._ccp_stack('/build/elsewhere/Crash.cpp'),
             })
             self.assertIn('  *p = 1;', out['graph']['nodes'][0]['snippet'])
@@ -276,7 +277,7 @@ class FastPolicyTest(unittest.TestCase):
             legacy = {'resolved_stack': payload['resolved_stack'], 'ark_napi_frames': [],
                       'exclude_dirs': [], 'include_subdirs': [], 'knobs': {'code_parser_backend': 'regex'}}
             cache.store(cache.compute_key([tmp], legacy), [tmp], {'run': 'legacy'})
-            self.assertEqual(tool.execute(dict(payload, intel_profile='balanced'))['run'], 'legacy')
+            self.assertEqual(tool.execute(dict(payload, intel_profile='deep'))['run'], 'legacy')
             run.assert_not_called()
             self.assertEqual(tool.execute(dict(payload, use_filename_index=False))['run'], 1)
             self.assertEqual(tool.execute(dict(payload, use_filename_index=False, use_ctags_index=False))['run'], 2)

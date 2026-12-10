@@ -38,7 +38,7 @@ class FirstPassDispatchTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root:
             path = str(Path(root, "Example.cpp"))
-            for profile in ("fast", "balanced"):
+            for profile in ("fast", "deep"):
                 with self.subTest(profile=profile):
                     outputs = {
                         "crash_log_parser": parsed, "add2line_resolver": resolved,

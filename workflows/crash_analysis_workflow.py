@@ -718,7 +718,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
 
             from core.intelligence.config import apply_fast_analysis_policy, FAST_SEED_SECONDS
             apply_fast_analysis_policy(problem)
-            fast_intel = problem.get("intel_profile") == "fast"
+            from core.intelligence.config import is_fast_intel_profile
+            fast_intel = is_fast_intel_profile(problem.get("intel_profile"))
             # Step 4b: 定位崩溃源码
             with PhaseSpinner("定位崩溃源码", step=4, total_steps=total_steps) as _ccp_spinner:
                 logger.info(f"[{self.definition.name}] Step 3: Extracting code context...")
@@ -3506,7 +3507,8 @@ class BaseCrashAnalysisWorkflow(BaseWorkflow):
             max_function_chars=prompt_filter_opts.max_function_chars_in_prompt,
             stats=filter_stats,
         )
-        fast_source = isinstance(problem, dict) and problem.get("intel_profile") == "fast"
+        from core.intelligence.config import is_fast_intel_profile
+        fast_source = isinstance(problem, dict) and is_fast_intel_profile(problem.get("intel_profile"))
         if fast_source:
             from core.context.priority_source import prioritize_source
             roots = problem.get("scan_roots") or problem.get("code_roots") or []

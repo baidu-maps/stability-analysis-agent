@@ -49,6 +49,10 @@ def run_request_from_dict(data: Dict[str, Any]) -> "RunRequest":
 
     allowed = {f.name for f in fields(RunRequest)}
     filtered = {k: v for k, v in payload.items() if k in allowed}
+    if "intel_profile" in filtered:
+        from core.intelligence.config import normalize_intel_profile
+
+        filtered["intel_profile"] = normalize_intel_profile(filtered.get("intel_profile"))
     return RunRequest(**filtered)
 
 
@@ -130,7 +134,8 @@ class RunRequest:
     knowledge_max_chars: Optional[int] = None
     domain_knowledge: bool = True
     use_ctags_index: bool = True
-    intel_profile: Optional[str] = None
+    # 调试阶段默认 fast（与 CLI 一致）；生产可显式传 deep。
+    intel_profile: Optional[str] = "fast"
     plugin_modules: Optional[List[str]] = None
     max_sibling_member_functions: Optional[int] = None
     max_stack_frames_symbol_enrich: Optional[int] = None

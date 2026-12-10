@@ -12,12 +12,14 @@ from core.intelligence.models import CodeLocation
 
 def default_anchor_local(config: Any, resolved: Any) -> bool:
     """Keep the named scope policy separate from individually selected backends."""
+    from core.intelligence.config import is_fast_intel_profile, normalize_intel_profile
+
     if isinstance(config, str):
-        return config == "fast"
+        return is_fast_intel_profile(config)
     if isinstance(config, dict) and "profile" in config:
-        return config["profile"] == "fast"
+        return normalize_intel_profile(config.get("profile")) == "fast"
     # A resolved config has no profile name. Recognise the fast backend pair,
-    # not every custom/balanced configuration that happens to use rg.
+    # not every custom/deep configuration that happens to use rg.
     return resolved.symbol_backend == "rg" and resolved.file_backend == "walk"
 
 

@@ -170,7 +170,7 @@ class FastApplyBudgetTests(unittest.TestCase):
 
     def test_balanced_retains_provider_effort_and_legacy_length_retry(self):
         ctx = self.context(4, [reply("", "max_tokens"), reply("final")])
-        result, _ = call_analyze_llm_with_retries(ctx, "prompt", dict(FAST_APPLY, intel_profile="balanced"))
+        result, _ = call_analyze_llm_with_retries(ctx, "prompt", dict(FAST_APPLY, intel_profile="deep"))
         self.assertEqual(result.content, "final")
         self.assertEqual([(kw["max_tokens"], kw["effort"]) for _, kw in ctx.llm.calls],
                          [(12288, "high"), (32000, "low")])
@@ -202,7 +202,7 @@ class FastApplyBudgetTests(unittest.TestCase):
                 with patch("core.orchestration.llm.llm_adapter.urllib_urlopen",
                            return_value=io.BytesIO(raw)) as send:
                     call_analyze_llm_with_retries(ctx, "question", {**FAST_APPLY,
-                        "intel_profile": "fast" if fast else "balanced"})
+                        "intel_profile": "fast" if fast else "deep"})
                 body = json.loads(send.call_args.args[0].data)
                 self.assertEqual(body.get("thinking"), {"type": "disabled"} if expected else None)
                 if expected:
@@ -238,7 +238,8 @@ class FastApplyBudgetTests(unittest.TestCase):
             ([], {"max_llm_calls": 0, "max_total_seconds": 0}, (0, 0)),
             (["--max-llm-calls", "2", "--max-runtime-seconds", "7"], {"max_llm_calls": 3}, (2, 7)),
             (["--max-llm-calls", "0", "--max-runtime-seconds", "0"], {"max_llm_calls": 3}, (0, 0)),
-            (["--intel-profile", "balanced"], {}, (8, 3600.0)),
+            (["--intel-profile", "deep"], {}, (8, 3600.0)),
+            (["--intel-profile", "balanced"], {}, (8, 3600.0)),  # legacy alias → deep
         ]:
             with self.subTest(flags=flags, configured=configured):
                 args = build_parser().parse_args(["--intel-profile", "fast", *flags])

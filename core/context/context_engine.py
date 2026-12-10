@@ -125,7 +125,9 @@ def resolve_max_agent_rounds(problem: Optional[Dict[str, Any]]) -> int:
         return max(MIN_AGENT_ROUNDS, min(configured, MAX_AGENT_ROUNDS_HARD_CAP))
     scope = str(value.get("scope") or "full").strip().lower()
     prompt_mode = str(value.get("prompt_mode") or "fix").strip().lower()
-    if value.get("intel_profile") == "fast":
+    from core.intelligence.config import is_fast_intel_profile
+
+    if is_fast_intel_profile(value.get("intel_profile")):
         return 3
     if scope == "full" or prompt_mode == "analysis":
         return DEFAULT_AGENT_ROUNDS

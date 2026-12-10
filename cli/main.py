@@ -421,9 +421,9 @@ def _effective_uaf_nullptr_guard_policy() -> str:
 
 def _prepare_analysis_acceleration(problem: Dict[str, Any], code_roots: List[str], scope: str) -> None:
     """预热文件名索引与 ctags 函数索引，供 code_content_provider 加速找源/定位函数。"""
-    from core.intelligence.config import apply_fast_analysis_policy
+    from core.intelligence.config import apply_fast_analysis_policy, is_fast_intel_profile
     apply_fast_analysis_policy(problem)
-    if problem.get("intel_profile") == "fast":
+    if is_fast_intel_profile(problem.get("intel_profile")):
         return
     if os.environ.get("STABILITY_AGENT_DISABLE_CODE_ACCELERATION", "").strip().lower() in {
         "1",
@@ -3410,6 +3410,19 @@ def _register_installed_skills(registry: ToolAndWorkflowRegistry) -> None:
         logging.getLogger(__name__).warning("Skill 注册失败（已忽略）: %s", exc)
 
 
+def _parse_intel_profile_arg(value: str) -> str:
+    """Accept ``fast``/``deep`` plus legacy ``balanced``/``precise`` → ``deep``."""
+    from core.intelligence.config import normalize_intel_profile
+
+    normalized = normalize_intel_profile(value)
+    if normalized is None:
+        raise argparse.ArgumentTypeError(
+            f"invalid intel profile {value!r}; expected fast or deep "
+            "(legacy aliases: balanced, precise)"
+        )
+    return normalized
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Stability Analysis Agent CLI (Tool System Unified)",
@@ -3858,11 +3871,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--intel-profile",
         dest="intel_profile",
-        choices=("fast", "balanced", "precise"),
-        default=None,
+        type=_parse_intel_profile_arg,
+        default="fast",
         help=(
-            "代码定位/理解档位：fast=有预算的局部检索，关闭索引预热/ctags/lifecycle；balanced=ctags+索引（默认）；"
-            "precise=自动导库+clang 调用边+LSP+语义（较慢）。fast 源码阶段最多 60 秒，非端到端时限。"
+            "代码定位/理解档位：fast=调试/冒烟用的有界局部检索（关索引预热/ctags/lifecycle；"
+            "当前默认，便于联调）；deep=企业生产（ctags+索引，可用则 clang，compile_db=check）。"
+            "兼容旧名 balanced/precise（均视为 deep）。fast 源码阶段最多 60 秒，非端到端时限。"
         ),
     )
     p.add_argument(
@@ -7701,7 +7715,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             # The fast wizard supplies the input, not a new budget. Parsing
             # into the existing namespace retains explicit limits and apply mode.
             args = parser.parse_args(_interactive_state_to_argv(state),
-                                     namespace=args if state.get("intel_profile") == "fast" else None)
+                                     namespace=args if str(state.get("intel_profile") or "") == "fast" else None)
             return execute_analysis(args)
 
         if interactive_requested and not _is_tty_interactive():

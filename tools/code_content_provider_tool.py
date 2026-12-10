@@ -12539,7 +12539,10 @@ class CodeContentProviderTool(BaseTool):
                 "properties": {
                     "resolved_stack": {"type": "string", "description": "解析后的堆栈信息 JSON"},
                     "code_roots": {"type": "array", "description": "代码根目录列表"},
-                    "intel_profile": {"type": "string", "description": "fast 对首轮扫描和超时设上限，并禁用两类索引"},
+                    "intel_profile": {
+                        "type": "string",
+                        "description": "fast=调试有界检索（当前默认）；deep=企业生产；旧名 balanced/precise 视为 deep",
+                    },
                     "use_ctags_index": {"type": "boolean", "description": "使用函数符号索引"},
                     "use_filename_index": {"type": "boolean", "description": "使用文件名索引，与 ctags 开关独立"},
                     "_candidate_callsite_files": {
@@ -12672,7 +12675,9 @@ class CodeContentProviderTool(BaseTool):
             prov_kw["use_ctags_index"] = False
         elif "use_ctags_index" in input_data:
             prov_kw["use_ctags_index"] = bool(input_data.get("use_ctags_index"))
-        if input_data.get("intel_profile") == "fast":
+        from core.intelligence.config import is_fast_intel_profile
+
+        if is_fast_intel_profile(input_data.get("intel_profile")):
             prov_kw["fast_location"] = True
 
         # 跨运行磁盘缓存：同一卡片重复分析、每个 code_root 的 git commit 与定位输入
@@ -12690,7 +12695,7 @@ class CodeContentProviderTool(BaseTool):
                 "include_subdirs": sorted(self.include_subdirs or []),
                 "knobs": dict(prov_kw),
             }
-            if input_data.get("intel_profile") == "fast":
+            if is_fast_intel_profile(input_data.get("intel_profile")):
                 _determining_input["intel_profile"] = "fast"
             _cache_key = _cache_mod.compute_key(code_roots, _determining_input)
             if _cache_key is not None:

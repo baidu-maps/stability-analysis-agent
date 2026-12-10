@@ -10,8 +10,13 @@ from typing import Any, Optional
 
 def fast_apply(problem: Any) -> bool:
     """True when fast intel is combined with auto-apply (legacy helper name)."""
-    return (isinstance(problem, dict) and problem.get("intel_profile") == "fast"
-            and bool(problem.get("apply_ai_fixes")))
+    from core.intelligence.config import is_fast_intel_profile
+
+    return (
+        isinstance(problem, dict)
+        and is_fast_intel_profile(problem.get("intel_profile"))
+        and bool(problem.get("apply_ai_fixes"))
+    )
 
 
 # One patch-generation call and one review/correction call, when explicitly reserved.

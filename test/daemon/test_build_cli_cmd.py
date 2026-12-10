@@ -35,6 +35,13 @@ class BuildCliCmdTests(unittest.TestCase):
         self.assertEqual(args.intel_profile, "fast")
         self.assertEqual(args.max_symbol_only_rescues, 0)
 
+    def test_legacy_balanced_profile_normalizes_to_deep(self):
+        req = run_request_from_dict({"crash_log": "/tmp/demo.crash", "intel_profile": "balanced"})
+        self.assertEqual(req.intel_profile, "deep")
+        cmd, _ = _build_cli_cmd(req)
+        args = build_parser().parse_args(_argv_from_cmd(cmd))
+        self.assertEqual(args.intel_profile, "deep")
+
     def test_knowledge_plane_flags_are_forwarded(self) -> None:
         req = run_request_from_dict(
             {

@@ -1,6 +1,15 @@
-# Fast 代码检索的执行边界
+# Fast / Deep 代码检索档位
 
-`CodeIntelligence` 的 `fast` 配置通过符号检索矩阵、`search_code` 和默认
+产品面只保留两档：
+
+| 档位 | 用途 |
+|------|------|
+| **fast**（当前默认） | 调试 / 冒烟：有界局部检索，关闭索引预热与重型理解后端 |
+| **deep** | 企业生产：ctags + 文件名索引 + rg；`call_edge=auto`；`compile_db=check`；大仓可自适应关 semantic |
+
+旧名 `balanced` / `precise` 在 CLI/HTTP/配置里仍可传入，一律归一为 **deep**。
+
+下文描述 **fast** 的执行边界。`CodeIntelligence` 的 `fast` 配置通过符号检索矩阵、`search_code` 和默认
 locator 关闭 ctags。调用方显式注入的 locator 仍由调用方负责配置。
 `semantic=off` 同时约束直接语义入口和搜索矩阵入口；`text_search=python`
 直接使用 Python 文本检索，不通过一个不存在的检索 mode 转发。
@@ -69,7 +78,7 @@ fast+apply 只允许切一次或预扣两次改码名额而提前掐掉。
 其它端点沿用自身输出预算。支持显式思考开关的 Messages 端点（默认识别
 DeepSeek V4 系列，供应商配置 `supports_thinking_toggle: false` 可禁用此行为）
 在 fast 自动改码的分析轮使用 `thinking.type=disabled`，避免低 effort 仍耗尽全部
-输出额度。未知模型不发送此字段；balanced 和补丁静态验证不受影响。
+输出额度。未知模型不发送此字段；deep 和补丁静态验证不受影响。
 已有分析而后续轮只返回思考时，沿用最近非空分析并标记降级。请求源码全未命中时，
 只给一次带未命中证据的终局机会。每个真实请求均计数。
 运行预算是协作式检查，不会强行中止已经开始的网络调用或所有文件系统操作，

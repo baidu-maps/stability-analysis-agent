@@ -95,7 +95,7 @@ class CrashReplayCacheTests(unittest.TestCase):
 
     def test_fast_profile_isolated_on_exact_and_relaxed_lookups(self) -> None:
         fast = _request(intel_profile="fast")
-        for saved, wanted in (("fast", "balanced"), ("precise", "fast"), (None, "fast")):
+        for saved, wanted in (("fast", "deep"), ("deep", "fast"), (None, "fast")):
             with self.subTest(saved=saved, wanted=wanted):
                 source = Path(self._tmpdir.name) / "source"
                 _write_report(source)
