@@ -9,9 +9,18 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+_SUPPLEMENT_HEADING_RE = re.compile(
+    r"^#{1,6}[ \t]+(?:\d+\.\s*)?需补充材料\s*$",
+    re.MULTILINE,
+)
+_NEXT_HEADING_RE = re.compile(r"^#{1,6}[ \t]+\S", re.MULTILINE)
+_EMPTY_FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n?[ \t]*```", re.IGNORECASE)
+_CONTROL_KEYS = {"agent_can_fetch_more", "context_requests", "next_action"}
 
 REPORT_FILE = "final_report.json"
 _LEVEL_LABELS = {"L0": "静态门禁", "L1": "编译验证", "L2": "运行复现"}
@@ -116,13 +125,80 @@ def evaluation_section(report: RunReport) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _json_object_spans(text: str) -> List[tuple]:
+    """返回文本里花括号配平的 JSON 对象区间。"""
+    spans: List[tuple] = []
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index] != "{":
+            index += 1
+            continue
+        start = index
+        depth = 0
+        in_string = False
+        escaped = False
+        cursor = index
+        while cursor < length:
+            char = text[cursor]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+            elif char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    spans.append((start, cursor + 1))
+                    break
+            cursor += 1
+        index = cursor + 1 if cursor < length else length
+    return spans
+
+
+def _is_control_object(blob: str) -> bool:
+    """只含多轮控制字段的对象不进入对外报告。"""
+    try:
+        payload = json.loads(blob)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict) or "agent_can_fetch_more" not in payload:
+        return False
+    return set(payload).issubset(_CONTROL_KEYS)
+
+
+def present_analysis(text: str) -> str:
+    """去掉对外报告不展示的补充材料章节和 Agent 控制 JSON。"""
+    body = str(text or "")
+    heading = _SUPPLEMENT_HEADING_RE.search(body)
+    if heading is not None:
+        rest = body[heading.end():]
+        nxt = _NEXT_HEADING_RE.search(rest)
+        end = heading.end() + nxt.start() if nxt else len(body)
+        body = body[:heading.start()] + body[end:]
+    pieces: List[str] = []
+    cursor = 0
+    for start, end in _json_object_spans(body):
+        if not _is_control_object(body[start:end]):
+            continue
+        pieces.append(body[cursor:start])
+        cursor = end
+    pieces.append(body[cursor:])
+    body = _EMPTY_FENCE_RE.sub("", "".join(pieces))
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    return body
+
+
 def render_markdown(report: RunReport) -> str:
-    """分析正文 + 自动评估结论。"""
-    body = report.analysis.rstrip()
-    section = evaluation_section(report)
-    if not section:
-        return body + ("\n" if body else "")
-    return (body + "\n\n" if body else "") + section
+    """对外分析正文。不附带补充材料、控制 JSON 和自动评估结论。"""
+    body = present_analysis(report.analysis)
+    return body + ("\n" if body else "")
 
 
 def render_json(report: RunReport) -> str:

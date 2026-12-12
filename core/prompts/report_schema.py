@@ -70,13 +70,6 @@ STRUCTURED_REPORT_INSTRUCTION = """\
 - **概率单位**: per_attempt
 - **估计可信度**: 高 / 中 / 低
 - **估计依据**: (明确区分日志事实与推测)
-
-### 8. 需补充材料
-
-- [ ] 是否需要符号文件（当前是否已符号化）
-- [ ] 是否需要完整源码
-- [ ] 是否需要复现步骤/环境信息
-- [ ] 是否需要其他线程的完整调用栈
 """
 
 
@@ -112,13 +105,8 @@ def get_report_instruction(
         instruction = STRUCTURED_REPORT_INSTRUCTION
         if not include_reproduction:
             start = instruction.find("### 7. Crash 复现场景")
-            end = instruction.find("### 8. 需补充材料")
-            if start >= 0 and end > start:
-                instruction = (
-                    instruction[:start]
-                    + "### 7. 需补充材料\n"
-                    + instruction[end + len("### 8. 需补充材料\n"):]
-                )
+            if start >= 0:
+                instruction = instruction[:start].rstrip() + "\n"
         parts.append(instruction)
     else:
         parts.append(REPORT_STRUCTURE_HINT)

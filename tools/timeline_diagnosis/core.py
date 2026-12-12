@@ -283,7 +283,7 @@ def _build_prompt_section(timeline: Any, business: Any, *, forced: bool) -> str:
     lines.append("")
     lines.append(
         "分析要求: 若时序与崩溃栈一致，说明触发路径；"
-        "若不一致或缺失，在「需补充材料」中请求完整 logcat/HiLog。"
+        "若不一致或缺失，在修复建议中说明需要完整 logcat/HiLog。"
     )
     lines.append("")
     return "\n".join(lines).rstrip() + "\n"

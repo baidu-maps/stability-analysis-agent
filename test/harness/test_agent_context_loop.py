@@ -1124,6 +1124,57 @@ class FixApplyabilityGateTests(unittest.TestCase):
         self.assertFalse(gate.get("ok"))
         self.assertIn(gate.get("reason"), {"missing_required", "extracted_count_zero"})
 
+    def test_dry_run_passes_exclusive_knowledge_recipe(self) -> None:
+        """exclusive 知识配方已产出 edits 时，不因 LLM 必改函数缺失而拦门禁。"""
+        from unittest.mock import patch
+
+        from core.evaluation.fix_applyability_gate import dry_run_extract_fix
+
+        code_context = {
+            "graph": {
+                "nodes": [
+                    {
+                        "type": "function",
+                        "file": "/tmp/Foo.h",
+                        "signature": "std::shared_ptr<Node> getNode()",
+                        "snippet": ["std::shared_ptr<Node> getNode() { return m_sp; }"],
+                    }
+                ]
+            }
+        }
+        analysis = "修复代码：给 m_sp 加锁。需要修改的函数：`std::shared_ptr<Node> getNode()`。"
+        fake = {
+            "success": True,
+            "fix_plan": {
+                "summary": "knowledge fix recipe (exclusive)",
+                "edits": [
+                    {
+                        "file": "/tmp/Foo.h",
+                        "edit_type": "member_declaration",
+                        "old_text": "shared_ptr<Node> m_sp;",
+                        "new_text": "shared_ptr<Node> m_sp;\nmutable mutex m_mtx;",
+                        "exclusive": True,
+                        "source": "knowledge_fix_recipe",
+                    }
+                ],
+            },
+            "candidate_count": 1,
+            "required_target_count": 1,
+            "extracted_count": 1,
+            "missing_required": [
+                {"file": "/tmp/Foo.h", "function_signature": "std::shared_ptr<Node> getNode()"}
+            ],
+            "fix_source": "knowledge_recipe",
+        }
+        with patch(
+            "tools.fix_code_extractor_tool.FixCodeExtractorTool.execute",
+            return_value=fake,
+        ):
+            gate = dry_run_extract_fix(analysis, code_context, code_roots=["/tmp"])
+        self.assertTrue(gate.get("ok"))
+        self.assertEqual(gate.get("fix_source"), "knowledge_recipe")
+        self.assertEqual(gate.get("missing_required"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

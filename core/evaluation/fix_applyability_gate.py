@@ -4,6 +4,9 @@
 
 最终落盘后的静态/安全检查仍由 repair_pipeline 负责；本模块只把
 「提取失败 / schema 不合规 / 必改函数缺失」提前反馈进下一轮分析。
+
+命中 exclusive 知识配方（``fix_source=knowledge_recipe``）且已产出 edits 时，
+视为可落盘通过，不再用 LLM 点名函数的 missing_required 拦住落盘。
 """
 
 from __future__ import annotations
@@ -76,6 +79,7 @@ def dry_run_extract_fix(
         if isinstance(item, dict)
     ]
     extracted_count = int(extract_out.get("extracted_count") or 0)
+    fix_source = str(extract_out.get("fix_source") or "")
     base = {
         "skipped": False,
         "missing_required": missing_required,
@@ -83,7 +87,7 @@ def dry_run_extract_fix(
         "required_target_count": int(extract_out.get("required_target_count") or 0),
         "candidate_count": int(extract_out.get("candidate_count") or 0),
         "schema_violations": [],
-        "fix_source": str(extract_out.get("fix_source") or ""),
+        "fix_source": fix_source,
     }
     if not bool(extract_out.get("success")):
         reason = "missing_required" if missing_required else "extracted_count_zero"
@@ -99,6 +103,17 @@ def dry_run_extract_fix(
             "ok": False,
             "reason": "extracted_count_zero",
             "detail": "提取成功标记为真但 edits 为空",
+        }
+    # exclusive 知识配方已产出可落盘 member_declaration edits 时，不再要求 LLM
+    # 点名函数也提取到完整函数体（配方本身就是人工确认的完整改法）。
+    if fix_source == "knowledge_recipe":
+        return {
+            **base,
+            "ok": True,
+            "reason": "ok",
+            "detail": "knowledge_fix_recipe",
+            "schema_violations": [],
+            "missing_required": [],
         }
     if required_targets and missing_required:
         return {

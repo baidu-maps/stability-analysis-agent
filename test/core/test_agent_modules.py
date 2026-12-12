@@ -22,7 +22,7 @@ from core.actions.catalog import (
 from core.actions.mcp_server import McpServer
 from core.memory.store import AgentMemory, EpisodicMemory, JsonDirBackend, SqliteBackend, backend_from_config
 from core.orchestration.llm.function_calling import openai_tools_payload, parse_tool_calls
-from core.output.report import RunReport, render_json, render_markdown
+from core.output.report import RunReport, evaluation_section, present_analysis, render_json, render_markdown
 from core.rag.eval import evaluate
 
 
@@ -128,13 +128,35 @@ class OutputReportTests(unittest.TestCase):
                                      "failed_gates": [{"gate": "fix_format", "layer": "change", "feedback": "占位"}]},
                 "judge": {"verdict": "pending", "verification_levels": {"levels": {"L0": "failed", "L1": "skipped"}}}}
 
-    def test_markdown_warns_without_claiming_verification(self):
-        text = render_markdown(RunReport.from_result(self._result(True), run_id="r"))
+    def test_markdown_hides_internal_sections(self):
+        """对外报告不展示补充材料、控制 JSON 和自动评估结论。"""
+        report = RunReport.from_result(self._result(True), run_id="r")
+        report.analysis = "\n".join([
+            "### 7. Crash 复现场景",
+            "正文",
+            "### 8. 需补充材料",
+            "- [x] 是否需要完整源码：需要继续检索。",
+            "```json",
+            '{"agent_can_fetch_more": false, "context_requests": []}',
+            "```",
+        ])
+        text = render_markdown(report)
         self.assertIn("正文", text)
-        self.assertIn("未通过", text)
-        self.assertIn("未经过编译和运行验证", text)
-        self.assertIn("未写入工作区", text)
-        json.loads(render_json(RunReport.from_result(self._result(False))))
+        self.assertNotIn("需补充材料", text)
+        self.assertNotIn("agent_can_fetch_more", text)
+        self.assertNotIn("自动评估结论", text)
+        self.assertNotIn("未经过编译和运行验证", text)
+        gate = evaluation_section(report)
+        self.assertIn("未通过", gate)
+        self.assertIn("未写入工作区", gate)
+        payload = json.loads(render_json(RunReport.from_result(self._result(False))))
+        self.assertTrue(payload["evaluation"]["evaluated"])
+
+    def test_present_analysis_keeps_report_body(self):
+        """只删除控制对象，保留正文里的其它 JSON。"""
+        kept = present_analysis('正文 {"note": "keep"}\n')
+        self.assertIn("keep", kept)
+        self.assertIn("正文", kept)
 
     def test_load_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:

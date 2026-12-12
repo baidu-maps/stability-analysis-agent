@@ -439,6 +439,10 @@ class FixCodeExtractorTool(BaseTool):
                 if not matched:
                     missing_required.append(t)
         missing_required = self._merge_dropped_required(missing_required, dropped_structured, edits)
+        # exclusive 知识配方以 old_text→new_text 落盘，不按 LLM 点名的函数签名对齐；
+        # 清空 missing_required，避免 dry-run / 门禁把已确认配方判成不可落盘。
+        if fix_source == "knowledge_recipe":
+            missing_required = []
 
         if strict_required and missing_required:
             return {

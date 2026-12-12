@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.9.5] - 2026-12-12
+
+### Fixed
+
+- 知识配方落盘优先按本次 `code_roots` 解析目标文件，避免 crash-replay / 旧 worktree 绝对路径抢走落点并触发「不在 code_root 范围内」。
+- 标准 mutex 声明块支持嵌套模板成员（如 `unordered_map<K, shared_ptr<T>>`）作为锚点，避免新锁绑不上类声明。
+- exclusive 知识配方已产出 edits 时，`patch_applyability` / 提取门禁不再因 LLM 点名函数缺失而拦落盘。
+
+### Changed
+
+- 对外报告去掉「需补充材料」、控制面 JSON 与自动评估附录，只保留面向用户的分析结论与修复建议。
+
 ## [1.7.9.4] - 2026-12-10
 
 ### Changed

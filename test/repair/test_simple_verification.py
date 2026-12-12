@@ -88,7 +88,7 @@ class SimpleVerificationTests(unittest.TestCase):
     def test_llm_reproduction_instruction_can_be_suppressed_for_configured_script(self):
         self.assertIn("Crash 复现场景", get_report_instruction(include_reproduction=True))
         self.assertNotIn("Crash 复现场景", get_report_instruction(include_reproduction=False))
-        self.assertIn("需补充材料", get_report_instruction(include_reproduction=False))
+        self.assertNotIn("需补充材料", get_report_instruction(include_reproduction=False))
 
     def test_configured_scripts_can_be_skipped_without_pending(self):
         report = VerificationRunner(issue=Issue(), regression=Regression()).run(

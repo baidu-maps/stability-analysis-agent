@@ -52,29 +52,56 @@ def _find_target_file(
     files: Sequence[str],
     search_roots: Sequence[str],
 ) -> Optional[str]:
-    """先在候选文件里找含 ``old`` 的文件，找不到再按 ``root/suffix`` 精确拼路径。
+    """按 ``root/suffix`` 优先定位含 ``old`` 的文件，再回落到候选绝对路径。
 
-    配方要改的文件（如任务组定义所在头文件）常不在崩溃帧上，不一定进入代码上下文；
-    这里只做精确拼接，不遍历仓库。
+    优先 ``search_roots``（本次 ``code_roots``），避免 crash-replay / 旧 worktree
+    残留绝对路径抢走落盘目标，导致「目标文件不在 code_root 范围内」。
+    配方要改的文件常不在崩溃帧上；候选列表与根目录都只做精确匹配，不遍历仓库。
     """
     file_basename = suffix.rsplit("/", 1)[-1]
+    for root in search_roots:
+        candidate = Path(str(root)) / suffix
+        try:
+            if candidate.is_file() and old in candidate.read_text(encoding="utf-8", errors="ignore"):
+                return str(candidate.resolve())
+        except OSError:
+            continue
+    root_resolved = []
+    for root in search_roots:
+        try:
+            root_resolved.append(Path(str(root)).resolve())
+        except OSError:
+            continue
+
+    def _under_roots(path: Path) -> bool:
+        """候选路径是否落在本次 code_roots 下。"""
+        if not root_resolved:
+            return True
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return False
+        for root in root_resolved:
+            try:
+                resolved.relative_to(root)
+                return True
+            except ValueError:
+                continue
+        return False
+
     for f in files:
         nf = f.replace("\\", "/")
         if not nf.endswith(suffix) and not nf.endswith(file_basename):
             continue
         try:
-            content = Path(f).read_text(encoding="utf-8", errors="ignore")
+            path = Path(f)
+            if not _under_roots(path):
+                continue
+            content = path.read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
         if old in content:
-            return f
-    for root in search_roots:
-        candidate = Path(str(root)) / suffix
-        try:
-            if candidate.is_file() and old in candidate.read_text(encoding="utf-8", errors="ignore"):
-                return str(candidate)
-        except OSError:
-            continue
+            return str(path.resolve())
     return None
 
 
@@ -88,8 +115,8 @@ def collect_recipe_edits(
 
     - ``trigger_text``：路由文本（分析文本 + 候选文件路径），用于 match.require_all /
       match.require_any。
-    - ``candidate_files``：本次代码上下文里的真实源文件绝对路径列表。
-    - ``search_roots``：代码根目录；候选文件里找不到时按 ``root/file_suffix`` 精确定位。
+    - ``candidate_files``：本次代码上下文里的真实源文件绝对路径列表（仅回落，且须在 roots 下）。
+    - ``search_roots``：代码根目录；优先按 ``root/file_suffix`` 精确定位落盘目标。
     - 配方可声明多组 ``variants``（不同分支的原文不同），取第一组**全部** edit 都能
       精确定位的变体；任一组都不能完整定位时跳过，不做部分落盘。
     - 配方 ``fixed_in`` 里的提交已包含在当前检出时，说明上游已修，直接跳过。

@@ -20,11 +20,33 @@ _DECL_LINE = re.compile(
     r"^\s*(?:mutable\s+)?(?P<type>std::(?:recursive_)?(?:timed_)?mutex)\s+"
     r"(?P<name>m_\w*(?:Mutex|Lock))\s*;\s*$"
 )
+# 简单模板可走完整类型前缀；嵌套模板（如 unordered_map<K, shared_ptr<T>>）用宽松回退。
 _ANCHOR_LINE = re.compile(
     r"^\s*(?P<head>(?:[\w:]+(?:\s*<[^;{}>]*>)?\s+)+)(?P<name>m_\w+)\s*;\s*$"
 )
+_ANCHOR_LINE_LOOSE = re.compile(r"^\s*(?P<head>.+?)\s+(?P<name>m_\w+)\s*;\s*$")
 _FENCE = re.compile(r"```(?:cpp|c\+\+|cc|cxx)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _INCLUDE_MUTEX = re.compile(r'^\s*#\s*include\s*[<"]mutex[>"]\s*$', re.MULTILINE)
+
+
+def _match_member_decl_line(line: str):
+    """匹配成员声明行；优先严格模板，失败时回退以支持嵌套 ``<>``。"""
+    text = str(line or "").rstrip()
+    if not text or text.lstrip().startswith(("#", "//", "*", "{", "}")):
+        return None
+    matched = _ANCHOR_LINE.match(text)
+    if matched:
+        return matched
+    matched = _ANCHOR_LINE_LOOSE.match(text)
+    if not matched:
+        return None
+    head = matched.group("head")
+    # 宽松回退仅接受看起来像类型声明的行，避免误吃赋值/调用语句。
+    if "(" in head or "=" in head:
+        return None
+    if not re.search(r"[\w:>\]]$", head.rstrip()):
+        return None
+    return matched
 
 
 def plan_standard_mutex_edits(
@@ -99,7 +121,7 @@ def _declaration_proposals(analysis_text: str) -> List[Dict[str, str]]:
                 continue
             anchor = ""
             for previous in reversed(lines[:index]):
-                am = _ANCHOR_LINE.match(previous)
+                am = _match_member_decl_line(previous)
                 if am and am.group("name") != lock_name:
                     anchor = am.group("name")
                     break
@@ -206,7 +228,8 @@ def _bind_proposal(
         if len(occurrences) != 1:
             continue
         # Require the anchor to look like a member declaration, not a random statement.
-        if not _ANCHOR_LINE.match(occurrences[0]):
+        # 嵌套模板成员（unordered_map<K, shared_ptr<T>>）必须走宽松匹配。
+        if not _match_member_decl_line(occurrences[0]):
             continue
         indent = re.match(r"^(\s*)", occurrences[0]).group(1) if occurrences[0] else "    "
         mutable = "mutable " if proposal.get("mutable") in (True, "True", "true") else ""

@@ -162,7 +162,6 @@ Its main sections are:
 - `置信度与证据等级`: confidence and the evidence behind it
 - `责任归属`: the responsible module, function, or code area
 - `修复建议`: code-level fixes and necessary defensive measures
-- `需补充材料`: logs, source, or runtime information still needed
 - `总结`: cause, fix result, and follow-up recommendations
 
 ## Supported Platforms and Capability Boundaries

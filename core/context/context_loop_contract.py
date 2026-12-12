@@ -51,7 +51,7 @@ def build_round0_must_provide_lines(*, agent_loop: str) -> List[str]:
             ),
             (
                 "   `agent_can_fetch_more=false` 仅表示停止 Agent 多轮补上下文，"
-                "不代表证据已齐全；仍缺的信息应写入「人工补充证据」。"
+                "不代表证据已齐全；仍缺的信息写入修复建议，不要单独成章。"
             ),
             "4. 首轮应尽量一次性列出所有高价值补充请求（按优先级排序），避免逐轮试探式追加。",
         ])
@@ -311,14 +311,14 @@ def build_round_task_section(
             )
         else:
             lines.append("- 当前已经达到允许的最大多轮次数，本轮必须输出最终分析。")
-        lines.append("- 不得再请求 Agent 补充上下文；请将仍缺失的信息列为人工补充证据或排查建议。")
+        lines.append("- 不得再请求 Agent 补充上下文；仍缺失的信息写进修复建议，不要另起「需补充材料」章节。")
         lines.append(
             "- 末尾必须输出 Agent 上下文获取结束 JSON："
             '`{"agent_can_fetch_more": false, "context_requests": []}`。'
         )
         lines.append(
             "- 说明：`agent_can_fetch_more=false` 表示 Agent 自动化不再拉取上下文，"
-            "不等于所有证据已齐全；仍缺的信息应写入「人工补充证据」。"
+            "不等于所有证据已齐全；仍缺的信息写入修复建议，不要单独成章。"
         )
     else:
         lines.append("- 先判断是否仍需要 Agent 继续补充上下文。")

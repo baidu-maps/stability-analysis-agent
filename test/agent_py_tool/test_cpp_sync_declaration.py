@@ -90,6 +90,50 @@ std::shared_ptr<Node3D> getNode3D()
             include = next(e for e in edits if e["edit_type"] == "include_directive")
             self.assertEqual(include["include"], "#include <mutex>")
 
+    def test_plan_binds_mutex_after_nested_template_member(self):
+        """嵌套模板成员（unordered_map<K, shared_ptr<T>>）也可作为锚点。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            header = root / "walk_map_manager.h"
+            source = root / "walk_map_manager.cpp"
+            header.write_text(
+                "#pragma once\n"
+                "#include <memory>\n"
+                "#include <unordered_map>\n"
+                "class WalkMapManager {\n"
+                "    std::unordered_map<int, std::shared_ptr<int>> m_walkMaps;\n"
+                "    std::unordered_map<unsigned, std::shared_ptr<int>> m_multiMaps;\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            source.write_text(
+                "void WalkMapManager::DestroyMaps()\n{\n    m_multiMaps.clear();\n}\n",
+                encoding="utf-8",
+            )
+            analysis = """
+```cpp
+    std::unordered_map<unsigned, std::shared_ptr<int>> m_multiMaps;
+    mutable std::mutex m_mapsMutex;
+```
+"""
+            functions = [
+                {
+                    "file": str(source),
+                    "function_signature": "void WalkMapManager::DestroyMaps()",
+                    "replacement_code": (
+                        "void WalkMapManager::DestroyMaps()\n"
+                        "{\n"
+                        "    std::lock_guard<std::mutex> lock(m_mapsMutex);\n"
+                        "    m_multiMaps.clear();\n"
+                        "}\n"
+                    ),
+                }
+            ]
+            edits = plan_standard_mutex_edits(analysis, functions, {}, [str(root)])
+            member = next(e for e in edits if e["edit_type"] == "member_declaration")
+            self.assertIn("mutable std::mutex m_mapsMutex;", member["new_text"])
+            self.assertIn("m_multiMaps;", member["old_text"])
+
     def test_unbound_mutex_raises(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
