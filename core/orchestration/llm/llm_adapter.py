@@ -10,6 +10,7 @@ import json
 import logging
 from pathlib import Path
 import threading
+import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
@@ -26,6 +27,29 @@ def _normalize_anthropic_text(text: str) -> str:
     if text.strip() in {'""', "''"}:
         return ""
     return text
+
+
+def _call_deadline_perf(timeout_sec: Optional[float], configured_timeout: Optional[float]) -> float:
+    """计算单次 LLM 调用的绝对截止时刻；0 表示不限制。
+
+    流式场景下 socket read timeout 只约束「两次 chunk 间隔」，thinking
+    持续吐 token 时不会触发；这里用 wall-clock 总时长兜底。
+    """
+    limit = float(configured_timeout or 180)
+    if timeout_sec is not None:
+        try:
+            limit = min(limit, float(timeout_sec))
+        except (TypeError, ValueError):
+            pass
+    if limit <= 0:
+        return 0.0
+    return time.perf_counter() + limit
+
+
+def _raise_if_past_deadline(deadline: float, *, label: str = "LLM") -> None:
+    """超过 wall-clock 截止时刻则抛出超时，供上层换模/重试。"""
+    if deadline and time.perf_counter() >= deadline:
+        raise TimeoutError(f"{label} call exceeded wall-clock request timeout")
 
 
 @dataclass
@@ -377,14 +401,16 @@ class DirectLLMAdapter(BaseLLMAdapter):
             detail = exc.read().decode("utf-8", errors="ignore").strip()
             raise RuntimeError(f"LLM call failed: Error code: {exc.code} - {detail or exc.reason}") from exc
 
+        deadline = _call_deadline_perf(kwargs.get("timeout"), self.timeout)
         if self._use_stream and body.get("stream"):
-            return self._parse_anthropic_sse(resp)
+            return self._parse_anthropic_sse(resp, deadline=deadline)
         else:
+            _raise_if_past_deadline(deadline, label="Anthropic LLM")
             raw = resp.read().decode("utf-8", errors="ignore")
             resp.close()
             return self._parse_anthropic_response(raw)
 
-    def _parse_anthropic_sse(self, resp) -> LLMResponse:
+    def _parse_anthropic_sse(self, resp, *, deadline: float = 0.0) -> LLMResponse:
         """解析 Anthropic Messages SSE 流式响应。
 
         支持 Claude thinking 模型：先输出 thinking content_block，再输出 text content_block。
@@ -396,6 +422,7 @@ class DirectLLMAdapter(BaseLLMAdapter):
         stop_reason = ""
         try:
             for raw_line in resp:
+                _raise_if_past_deadline(deadline, label="Anthropic LLM stream")
                 line = raw_line.decode("utf-8", errors="ignore").rstrip("\n\r")
                 if not line.startswith("data: "):
                     continue
@@ -618,6 +645,7 @@ class DirectLLMAdapter(BaseLLMAdapter):
             return self._chat_non_stream(request_params)
 
         request_params["stream"] = True
+        deadline = _call_deadline_perf(kwargs.get("timeout"), self.timeout)
         # 使用流式调用拼接完整响应：
         # - 大部分 provider 的流式响应比非流式更快完成（减少序列化开销）
         # - 与 provider Web UI 行为一致
@@ -630,6 +658,7 @@ class DirectLLMAdapter(BaseLLMAdapter):
             usage_info = None
             tool_calls: List[Dict[str, Any]] = []
             for chunk in response:
+                _raise_if_past_deadline(deadline, label="OpenAI LLM stream")
                 if hasattr(chunk, "usage") and chunk.usage:
                     usage_info = chunk.usage
                 if not chunk.choices:
@@ -668,6 +697,8 @@ class DirectLLMAdapter(BaseLLMAdapter):
                 usage=usage_dict,
                 metadata={"provider": self.config.get("provider", "openai")}
             )
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.error(f"LLM call failed: {e}")
             raise RuntimeError(f"LLM call failed: {e}")
@@ -720,10 +751,12 @@ class DirectLLMAdapter(BaseLLMAdapter):
             request_params["timeout"] = min(float(self.timeout or 180), float(kwargs["timeout"]))
 
         response = None
+        deadline = _call_deadline_perf(kwargs.get("timeout"), self.timeout)
         try:
             client = self.client.with_options(max_retries=0) if hasattr(self.client, "with_options") else self.client
             response = client.chat.completions.create(**request_params)
             for chunk in response:
+                _raise_if_past_deadline(deadline, label="OpenAI LLM stream")
                 if getattr(chunk, "usage", None) and kwargs.get("_usage_callback"):
                     usage = chunk.usage
                     kwargs["_usage_callback"]({
@@ -731,6 +764,8 @@ class DirectLLMAdapter(BaseLLMAdapter):
                         "completion_tokens": getattr(usage, "completion_tokens", 0) or 0})
                 if chunk.choices and chunk.choices[0].delta.content:
                     yield chunk.choices[0].delta.content
+        except TimeoutError:
+            raise
         except Exception as e:
             logger.error(f"LLM stream failed: {e}")
             raise RuntimeError(f"LLM stream failed: {e}")

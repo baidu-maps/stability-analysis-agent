@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [1.7.9.6] - 2026-12-14
+
+### Fixed
+
+- `NO_FRAMES_IN_CODE_ROOT` 在符号化帧全部缺少 file/line 时，引导补 DWARF 符号或流水线 ID，而不再优先让用户改「代码分支」。
+- 流式 LLM 增加 wall-clock 总时长上限：thinking 持续吐 token 时也会在 `request_timeout` 到点中止，便于换模重试。
+- 补充代码上下文（`context_source_resolver`）增加整批 wall-clock 超时（默认 180s，`SA_CONTEXT_RESOLVE_TIMEOUT_SEC` 可调），避免第二轮取数无限挂死。
+
 ## [1.7.9.5] - 2026-12-12
 
 ### Fixed

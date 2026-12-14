@@ -1,0 +1,1 @@
+根据 Crash/ANR/OOM 等日志构建证据链，实现自动修复代码的Agent框架，并支持衔接自动测试验证、Bug管理平台 Agent framework that builds evidence chains from Crash/ANR/OOM logs, auto-fixes code, and plugs into test verification & bug trackers.

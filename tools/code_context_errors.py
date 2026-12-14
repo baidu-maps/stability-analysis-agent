@@ -28,13 +28,22 @@ _USER_MESSAGES: Dict[str, str] = {
     ),
 }
 
+_NO_FRAMES_MISSING_LINES = (
+    "无法在代码目录中定位崩溃栈：符号化结果缺少文件/行号信息。"
+    "请上传带 DWARF 行表的符号包，或在 iCafe 填写流水线 ID / SDK 包哈希后重试；"
+    "不要先改「代码分支」。"
+)
+
 # 历史 error 字符串 → 默认 user_message（兼容旧报告 JSON）
 _LEGACY_ERROR_HINTS: Dict[str, str] = {
     "没有可用的堆栈帧（所有堆栈帧都被过滤或未解析）": _USER_MESSAGES[NO_FRAMES_IN_CODE_ROOT],
 }
 
 
-def user_message_for_code(code: str) -> str:
+def user_message_for_code(code: str, *, frames_lack_source_locations: bool = False) -> str:
+    """按错误码生成用户可见文案；符号缺行号时改引导补符号。"""
+    if code == NO_FRAMES_IN_CODE_ROOT and frames_lack_source_locations:
+        return _NO_FRAMES_MISSING_LINES
     return _USER_MESSAGES.get(code, "未能生成崩溃源码上下文，请检查 code_root 与符号化结果。")
 
 
@@ -45,7 +54,8 @@ def build_error_payload(
     extra: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """构建写入 03_code_content_provider.json 的错误对象字段。"""
-    user_msg = user_message_for_code(code)
+    lack_lines = bool((extra or {}).get("frames_lack_source_locations"))
+    user_msg = user_message_for_code(code, frames_lack_source_locations=lack_lines)
     payload: Dict[str, Any] = {
         "error_code": code,
         "user_message": user_msg,

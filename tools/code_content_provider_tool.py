@@ -11012,6 +11012,22 @@ class CodeContentProvider:
                     val = frame.get(key)
                     if isinstance(val, str) and val.strip():
                         frame[key] = sanitize_stack_symbol(val)
+
+            def _frame_lacks_source_file(frame: Dict[str, Any]) -> bool:
+                """符号化帧是否缺少可用源文件路径。"""
+                raw = frame.get("resolved_file")
+                if raw is None or raw == "":
+                    raw = frame.get("file")
+                text = str(raw or "").strip()
+                if not text or text.lower() in {"?", "??", "???", "<unknown>", "<invalid>", "??:0"}:
+                    return True
+                return bool(re.fullmatch(r"\?+", text))
+
+            input_frames_lack_source = bool(resolved_frames) and all(
+                _frame_lacks_source_file(frame)
+                for frame in resolved_frames
+                if isinstance(frame, dict)
+            )
             
             # 检查代码根目录（统一解析为绝对路径，后续所有扫描/索引统一使用绝对路径，避免相对/绝对混用导致重复节点）
             code_roots_abs_strs = _normalize_code_roots_arg(code_root)
@@ -11276,7 +11292,13 @@ class CodeContentProvider:
             if not resolved_frames:
                 raise CodeContextUserError(
                     NO_FRAMES_IN_CODE_ROOT,
-                    detail="resolved_frames empty after code_root filter",
+                    detail=(
+                        "resolved_frames empty after code_root filter; "
+                        "input frames lack file/line"
+                        if input_frames_lack_source
+                        else "resolved_frames empty after code_root filter"
+                    ),
+                    extra={"frames_lack_source_locations": bool(input_frames_lack_source)},
                 )
 
             extraction_warnings: List[str] = list(getattr(self, "_ark_napi_notes", None) or [])

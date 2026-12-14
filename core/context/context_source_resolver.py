@@ -1,12 +1,31 @@
 """Source-code resolvers for model-requested analyze context."""
 from __future__ import annotations
 
+import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.services.code_locator import CodeLocatorService, LocatorConfig, SymbolLocator
+
+logger = logging.getLogger(__name__)
+
+# 补充代码上下文整批请求的 wall-clock 上限（秒）；可用环境变量覆盖，0 表示不限制。
+_CONTEXT_RESOLVE_TIMEOUT_ENV = "SA_CONTEXT_RESOLVE_TIMEOUT_SEC"
+_DEFAULT_CONTEXT_RESOLVE_TIMEOUT_SEC = 180.0
+
+
+def _context_resolve_timeout_sec() -> float:
+    """读取补充上下文总超时；非法值回落默认。"""
+    raw = str(os.environ.get(_CONTEXT_RESOLVE_TIMEOUT_ENV, "")).strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return float(_DEFAULT_CONTEXT_RESOLVE_TIMEOUT_SEC)
 
 
 class CodeContextRequestResolver:
@@ -1283,7 +1302,23 @@ class CodeContextRequestResolver:
                 code_intelligence._code_request_executor = executor
             except Exception:  # noqa: BLE001
                 executor = None
+        deadline = 0.0
+        timeout_sec = _context_resolve_timeout_sec()
+        if timeout_sec > 0:
+            deadline = time.perf_counter() + timeout_sec
         for req in requests[: max(0, max_requests)]:
+            if deadline and time.perf_counter() >= deadline:
+                logger.warning(
+                    "fast context resolve wall-clock timeout (%.0fs); remaining requests skipped",
+                    timeout_sec,
+                )
+                resolved.append({
+                    "request": req if isinstance(req, dict) else {},
+                    "success": False,
+                    "timed_out": True,
+                    "error": f"补充代码上下文超过 {timeout_sec:.0f}s 上限，已跳过剩余请求",
+                })
+                break
             if not isinstance(req, dict):
                 continue
             req_type = str(req.get("type") or "function").strip().lower()
@@ -1443,7 +1478,23 @@ class CodeContextRequestResolver:
                 outcomes.setdefault(str(legacy_key), "success")
         locator = CodeLocatorService(LocatorConfig(max_code_length=0))
         resolved: List[Dict[str, Any]] = []
+        deadline = 0.0
+        timeout_sec = _context_resolve_timeout_sec()
+        if timeout_sec > 0:
+            deadline = time.perf_counter() + timeout_sec
         for req in requests[: max(0, max_requests)]:
+            if deadline and time.perf_counter() >= deadline:
+                logger.warning(
+                    "context resolve wall-clock timeout (%.0fs); remaining requests skipped",
+                    timeout_sec,
+                )
+                resolved.append({
+                    "request": req if isinstance(req, dict) else {},
+                    "success": False,
+                    "timed_out": True,
+                    "error": f"补充代码上下文超过 {timeout_sec:.0f}s 上限，已跳过剩余请求",
+                })
+                break
             if not isinstance(req, dict):
                 continue
             req_type = str(req.get("type") or "function").strip().lower()
